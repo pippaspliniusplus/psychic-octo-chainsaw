@@ -1,0 +1,1 @@
+{"name":"openexpress.private","title":"openExpress","version":"0.3.0","architecture":"all","framework":"ubuntu-touch-24.04-1.x","maintainer":"Private Build <private@example.invalid>","description":"Offline Garmin activity reader","hooks":{"openexpress":{"apparmor":"policy.json","desktop":"openexpress.desktop"}}}

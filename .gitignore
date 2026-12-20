@@ -1,0 +1,12 @@
+*.click
+*.zip
+*.fit
+*.FIT
+*.sqlite*
+*.db
+*.log
+*.py[cod]
+__pycache__/
+inbox/
+build/
+.env

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=openExpress
+Type=Application
+Exec=qmlscene Main.qml
+Icon=icon.svg
+Terminal=false
+X-Ubuntu-Touch=true
