@@ -25,6 +25,9 @@ _SESSION_START_TIME = 2
 _SESSION_START_LAT, _SESSION_START_LONG = 3, 4  # semicircles
 _SESSION_SPORT = 5
 _SESSION_SUB_SPORT = 6
+_SESSION_SPORT_NAME = 110
+_MESG_SPORT = 12
+_SPORT_TYPE, _SPORT_SUB_TYPE, _SPORT_NAME = 0, 1, 3
 _SESSION_TIMER_TIME = 8  # milliseconds, pauses left out
 _SESSION_DISTANCE = 9  # centimetres
 _SESSION_ASCENT = 22  # metres
@@ -370,6 +373,8 @@ class ActivitySummary:
     distance: float | None = None  # metres
     ascent: int | None = None  # metres
     has_positions: bool = False  # a GPX of it can be made
+    sub_sport: int | None = None
+    sport_name: str | None = None  # watch-provided profile name
 
 
 def _unix_time(value: Value) -> int | None:
@@ -422,6 +427,42 @@ def _sport(sessions: list[dict[int, Value]]) -> int | None:
     return sports.pop() if len(sports) == 1 else SPORT_MULTISPORT if sports else None
 
 
+def _profile_name(value: Value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    # Keep user-visible names, not control characters or arbitrarily long text.
+    name = " ".join("".join(c if c.isprintable() else " " for c in value).split())[:100]
+    return name or None
+
+
+def _sport_metadata(sessions, sport_messages):
+    """Prefer session metadata; use only unambiguous matching sport messages."""
+    session_sports = {_whole_number(s.get(_SESSION_SPORT)) for s in sessions} - {None}
+    if len(session_sports) > 1:
+        return SPORT_MULTISPORT, None, None
+    sport = _sport(sessions)
+    subs = {_whole_number(s.get(_SESSION_SUB_SPORT)) for s in sessions} - {None}
+    sub = next(iter(subs)) if len(subs) == 1 else None
+    if len(subs) > 1:
+        return sport, None, None
+    if sport is None:
+        candidates = {_whole_number(s.get(_SPORT_TYPE)) for s in sport_messages} - {None}
+        if len(candidates) == 1:
+            sport = next(iter(candidates))
+    matching = [m for m in sport_messages if sport is not None and m.get(_SPORT_TYPE) == sport
+                and (sub is None or m.get(_SPORT_SUB_TYPE) == sub)]
+    if not subs:
+        matching_subs = {_whole_number(m.get(_SPORT_SUB_TYPE)) for m in matching} - {None}
+        if len(matching_subs) == 1:
+            sub = next(iter(matching_subs))
+        elif len(matching_subs) > 1:
+            matching = []
+    names = {_profile_name(s.get(_SESSION_SPORT_NAME)) for s in sessions} - {None}
+    if not names:
+        names = {_profile_name(m.get(_SPORT_NAME)) for m in matching} - {None}
+    return sport, sub, next(iter(names)) if len(names) == 1 else None
+
+
 def summary(data: bytes) -> ActivitySummary:
     """What the activity file `data` says of itself. Of a file the device was still writing
     (not_whole: cut short) only when it was created; of a damaged one what can be read up to
@@ -434,10 +475,13 @@ def summary(data: bytes) -> ActivitySummary:
         return ActivitySummary(state, created=_created(data))
     created = None
     sessions: list[dict[int, Value]] = []
+    sport_messages: list[dict[int, Value]] = []
     try:
-        for num, values in iter_messages(data, wanted=(_MESG_FILE_ID, _MESG_SESSION)):
+        for num, values in iter_messages(data, wanted=(_MESG_FILE_ID, _MESG_SESSION, _MESG_SPORT)):
             if num == _MESG_SESSION:
                 sessions.append(values)
+            elif num == _MESG_SPORT:
+                sport_messages.append(values)
             elif created is None:
                 created = _unix_time(values.get(_FIELD_TIME_CREATED))
     except FitError:
@@ -447,8 +491,11 @@ def summary(data: bytes) -> ActivitySummary:
     has_positions = (any(_has_position(s, _SESSION_START_LAT, _SESSION_START_LONG)
                          for s in sessions)
                      or _a_record_has_a_position(data))
-    return ActivitySummary(state, created=created, **_basics(sessions),
-                           has_positions=has_positions)
+    basics = _basics(sessions)
+    sport, sub, name = _sport_metadata(sessions, sport_messages)
+    basics["sport"] = sport
+    return ActivitySummary(state, created=created, **basics,
+                           has_positions=has_positions, sub_sport=sub, sport_name=name)
 
 
 def _basics(sessions: list[dict[int, Value]]) -> dict:

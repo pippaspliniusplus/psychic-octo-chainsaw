@@ -9,12 +9,41 @@ MainView {
     height: units.gu(82)
     readonly property real u: units.gu(1)/8
     property int page: 0
-    property int filterIndex: 0
-    property var dataSet: ({rows:[],week:[0,0,0],issues:[],notes:[]})
-    property var info: ({prefs:{}, live:{code:"offline"}, trusted:[], last:{}, free:0})
+    property string filterName: ""
+    property var dataSet: ({rows:[],snapshots:[],wellness_days:[],wellness_count:0,calendar_days:{},week:[0,0,0],issues:[],notes:[]})
+    property var info: ({prefs:{}, live:{code:"offline"}, trusted:[], last:{}, ble:{code:"helper-offline",devices:[]},ble_last:{},free:0})
     property var live: info.live
+    property var bluetooth: info.ble || ({code:"helper-offline",devices:[]})
     property var selected: null
+    property var scaleSources: ({})
+    property var scaleSelection: null
+    property var scaleResult: ({})
+    property int scaleDays: 30
+    property int scaleRequest: 0
     property var stats: ({})
+    property string gpxConfirm: ""
+    property bool gpxRequesting: false
+    property bool gpxBleRequesting: false
+    property bool pdfRequesting: false
+    property var pdfFeedback: ({})
+    property string manualDay: ""
+    property var manualData: ({})
+    property var manualDraft: null
+    property bool manualBusy: false
+    property string manualError: ""
+    property int manualRequest: 0
+    property string currentDay: localDay()
+    property string calendarDay: currentDay
+    property bool fromCalendar: false
+    property string healthDay: ""
+    property string healthMode: "daily"
+    property var dayStats: ({})
+    property string periodMode: "week"
+    property string periodAnchor: currentDay
+    property int periodOrigin: 0
+    property int periodRequest: 0
+    property var periodData: ({})
+    property int dayRequest: 0
     property bool de: info.prefs.de === undefined ? Qt.locale().name.indexOf("de")===0 : info.prefs.de
     property bool dark: info.prefs.dark !== false
     property bool imperial: !!info.prefs.imperial
@@ -28,8 +57,9 @@ MainView {
     property bool polling: false
     property string seenRevision: ""
     property string errorText: ""
-    property var tabs: [t("Home","Start"),t("Activities","Aktivitäten"),t("Devices","Geräte"),t("Settings","Optionen")]
-    property var sports: [0,1,2,5,11,15,17,18]
+    property var tabs: [t("Home","Start"),t("Activities","Aktivitäten"),t("Devices","Geräte"),t("Settings","Optionen"),t("Health","Gesundheit"),t("Calendar","Kalender")]
+    property var sportFilters: activityFilters()
+    onDeChanged: filterName=""
     property var contentRows: buildRows()
     function t(en,ger) { return de ? ger : en }
     function present(x) { return x!==null && x!==undefined }
@@ -39,10 +69,17 @@ MainView {
         s=Math.round(s)
         return Math.floor(s/3600)+":"+("0"+Math.floor(s/60)%60).slice(-2)+":"+("0"+s%60).slice(-2)
     }
-    function sport(n) {
-        var names={1:t("Run","Laufen"),2:t("Cycling","Radfahren"),5:t("Swim","Schwimmen"),
-            11:t("Walk","Gehen"),15:t("Rowing","Rudern"),17:t("Hiking","Wandern"),18:"Multisport"}
-        return names[n] || (n ? "Sport "+n : t("Activity","Aktivität"))
+    function sport(row) {
+        return (de ? row.name_de : row.name_en) || t("Activity","Aktivität")
+    }
+    function activityFilters() {
+        var names=[]
+        for(var i=0;i<dataSet.rows.length;i++) {
+            var name=sport(dataSet.rows[i])
+            if(names.indexOf(name)<0) names.push(name)
+        }
+        names.sort()
+        return [""].concat(names)
     }
     function message(code) {
         var messages={
@@ -52,11 +89,132 @@ MainView {
             ambiguous:t("Connect only one Garmin","Nur ein Garmin-Gerät anschließen"),
             timeout:t("No progress for 3 minutes","Seit 3 Minuten kein Fortschritt"),
             disconnected:t("Device disconnected","Gerät getrennt"),folder:t("GARMIN/Activity missing","GARMIN/Activity fehlt"),
+            "mass-no-block":t("Garmin mass storage detected; no block device exposed","Garmin-Massenspeicher erkannt; kein Blockgerät verfügbar"),
+            "mass-mount-required":t("Garmin storage must be mounted","Garmin-Speicher muss eingehängt werden"),
+            "mass-mount-failed":t("Read-only mount failed; use mount-garmin.sh","Schreibgeschütztes Einhängen fehlgeschlagen; mount-garmin.sh verwenden"),
+            "mass-unreadable":t("Mounted Garmin storage is not readable","Garmin-Speicher nicht lesbar"),
+            "mtp-no-device":t("MTP device not accessible","MTP-Gerät nicht erreichbar"),
+            "mtp-open-failed":t("MTP connection unavailable or busy","MTP-Verbindung nicht verfügbar oder belegt"),
+            "mtp-storage-failed":t("MTP storage listing failed","MTP-Speicherverzeichnis nicht lesbar"),
+            "missing-mtp":t("MTP library missing · rerun helper setup","MTP-Bibliothek fehlt · Dienstinstallation erneut ausführen"),
+            "direct-64bit":t("Direct MTP requires a 64-bit OS; use GVfs","Direktes MTP benötigt 64-Bit-OS; GVfs verwenden"),
             storage:t("Phone storage low","Zu wenig Speicherplatz"),error:t("Check MTP mode, cable and USB access","MTP-Modus, Kabel und USB-Zugriff prüfen"),
             damaged:t("Damaged or incomplete","Beschädigt oder unvollständig"),size:t("Invalid size","Ungültige Größe"),
             transfer:t("Incomplete transfer","Übertragung unvollständig"),unreadable:t("Unreadable","Nicht lesbar"),
             course:t("Course","Strecke"),workout:"Workout",unsupported:t("Unsupported FIT","FIT nicht unterstützt")}
         return messages[code] || code
+    }
+    function gpxMessage(code) {
+        var m={
+            queued:t("Transfer queued","Übertragung vorgemerkt"),
+            running:t("Transferring GPX…","GPX wird übertragen…"),
+            done:t("GPX transfer complete","GPX-Übertragung beendet"),
+            offline:t("Connect one Garmin in USB mass-storage mode and install the full ZIP.","Ein Garmin-Gerät im USB-Massenspeichermodus anschließen und vollständiges ZIP installieren."),
+            busy:t("Another transfer is running.","Eine andere Übertragung läuft."),
+            changed:t("File changed; select it again.","Datei geändert; erneut auswählen."),
+            disconnected:t("Device disconnected or changed.","Gerät getrennt oder gewechselt."),
+            interrupted:t("Transfer interrupted; retry manually.","Übertragung unterbrochen; manuell erneut starten."),
+            timeout:t("No transfer progress; retry manually.","Kein Fortschritt; manuell erneut starten."),
+            "invalid-gpx":t("Invalid or unsupported GPX file.","Ungültige oder nicht unterstützte GPX-Datei."),
+            folder:t("Garmin/GPX folder unavailable.","Garmin/GPX-Ordner nicht verfügbar."),
+            "read-only":t("Storage is read-only. Mount writable explicitly (see GPX.md).","Speicher ist schreibgeschützt. Explizit schreibbar einhängen (siehe GPX.md)."),
+            model:t("GPSMAP 66i identity could not be verified.","GPSMAP-66i-Identität konnte nicht bestätigt werden."),
+            ambiguous:t("More than one target volume; insert only the intended storage.","Mehrere Zielspeicher; nur gewünschten Speicher einsetzen."),
+            collision:t("Filename collision; no file overwritten.","Dateinamenskonflikt; keine Datei überschrieben."),
+            "atomic-unsupported":t("Safe non-overwriting rename unavailable on this filesystem.","Sicheres Umbenennen ohne Überschreiben auf diesem Dateisystem nicht verfügbar."),
+            limit:t("GPX file limit reached; some files may already have copied.","GPX-Dateilimit erreicht; Dateien wurden möglicherweise bereits kopiert."),
+            io:t("File transfer failed; check mount, free space and cable.","Dateiübertragung fehlgeschlagen; Speicher, freien Platz und Kabel prüfen.")
+        }
+        return m[code] || message(code)
+    }
+    function sendGpx(action,device,token) {
+        if(gpxRequesting) return
+        gpxConfirm=""
+        gpxRequesting=true
+        py.call("mobile.request_gpx",[action,device,token||""],function(result) {
+            gpxRequesting=false
+            errorText=result.ok?"":gpxMessage(result.error)
+            poll()
+        })
+    }
+    function gpxBleMessage(code) {
+        var labels={
+            "no-ftp":t("No standard Bluetooth file transfer (FTP) advertised. Original GPX cannot be read over this profile.","Kein Standard-Bluetooth-Dateitransfer (FTP) gemeldet. Original-GPX kann so nicht gelesen werden."),
+            "obex-unavailable":t("BlueZ OBEX service unavailable on this phone.","BlueZ-OBEX-Dienst auf diesem Telefon nicht verfügbar."),
+            "obex-connect":t("Bluetooth file-transfer connection rejected or unavailable.","Bluetooth-Dateiübertragung abgelehnt oder nicht verfügbar."),
+            "obex-transfer":t("Bluetooth file transfer interrupted.","Bluetooth-Dateiübertragung unterbrochen."),
+            "no-activities":t("No recorded FIT activities exposed by the device.","Keine aufgezeichneten FIT-Aktivitäten vom Gerät bereitgestellt."),
+            "not-paired":t("Discover and pair the GPSMAP first.","GPSMAP zuerst suchen und koppeln."),
+            "discovery-expired":t("Discovery ended. Start a new scan.","Suche beendet. Neue Suche starten."),
+            "discovery-failed":t("LE discovery could not start.","BLE-Suche konnte nicht gestartet werden."),
+            "pair-device-changed":t("GPSMAP identity is no longer available. Scan again.","GPSMAP-Identität nicht mehr verfügbar. Erneut suchen."),
+            "already-paired":t("This identity is already paired.","Diese Identität ist bereits gekoppelt."),
+            "target-not-seen":t("The selected GPSMAP did not advertise or connect during discovery. Re-enter pairing mode and retry.","Der ausgewählte GPSMAP wurde während der Suche nicht erkannt oder verbunden. Kopplungsmodus erneut starten."),
+            "pair-timeout":t("Pairing timed out. Check the system confirmation prompt.","Kopplung abgelaufen. Systemdialog prüfen."),
+            "bluetooth-off":t("Switch on Bluetooth in system settings.","Bluetooth in den Systemeinstellungen einschalten."),
+            "unsupported-protocol":t("This Garmin uses an unsupported Bluetooth protocol.","Dieses Garmin-Gerät verwendet ein nicht unterstütztes Bluetooth-Protokoll."),
+            "link-properties-timeout":t("BlueZ did not answer the device-property checks.","BlueZ beantwortet Geräteabfragen nicht."),
+            "link-timeout":t("Bluetooth link was not established within 60 seconds.","Bluetooth-Verbindung kam nicht innerhalb von 60 Sekunden zustande."),
+            "link-lost":t("Garmin Bluetooth link disconnected or unpaired.","Garmin-Bluetooth-Verbindung getrennt oder Kopplung aufgehoben."),
+            "registration-rejected":t("Garmin application registration rejected.","Garmin-Anwendungsregistrierung abgelehnt."),
+            "busy-watch":t("Garmin application session busy.","Garmin-Anwendungsverbindung belegt."),
+            "authentication":t("Additional Garmin authentication is required.","Weitere Garmin-Authentifizierung nötig."),
+            "service-timeout":t("Bluetooth service discovery timed out.","Zeitüberschreitung bei der Bluetooth-Dienstsuche."),
+            "bluetooth-error":t("Bluetooth connection or transfer failed.","Bluetooth-Verbindung oder Übertragung fehlgeschlagen."),
+            "missing-dependency":t("Python Bluetooth dependencies unavailable; reinstall the complete ZIP.","Python-Bluetooth-Abhängigkeiten fehlen; vollständiges ZIP neu installieren."),
+            "gpx-running":t("GPX Bluetooth transfer running","GPX-Bluetooth-Übertragung läuft"),
+            "limit":t("Transfer limit reached; already copied files are retained.","Übertragungslimit erreicht; bereits kopierte Dateien bleiben erhalten."),
+            "bad-size":t("Unexpected Bluetooth file size.","Unerwartete Bluetooth-Dateigröße."),
+            "bad-directory":t("Invalid Garmin file directory.","Ungültiges Garmin-Dateiverzeichnis."),
+            "bad-transfer":t("Incomplete or corrupt Bluetooth transfer.","Unvollständige oder beschädigte Bluetooth-Übertragung."),
+            "timeout":t("Bluetooth transfer timed out; completed files retained.","Zeitüberschreitung; fertige Dateien bleiben erhalten.")
+        }
+        return labels[code] || gpxMessage(code)
+    }
+    function sendGpxBle(mode,device) {
+        if(gpxBleRequesting) return
+        gpxBleRequesting=true
+        py.call("mobile.request_gpx_ble",[mode,device],function(result) {
+            gpxBleRequesting=false
+            errorText=result.ok?"":gpxBleMessage(result.error)
+            poll()
+        })
+    }
+    function selectGpxBle(job,device) {
+        if(gpxBleRequesting) return
+        gpxBleRequesting=true
+        py.call("mobile.select_gpx_ble",[job,device],function(result) {
+            gpxBleRequesting=false
+            errorText=result.ok?"":gpxBleMessage(result.error)
+            poll()
+        })
+    }
+    function bleMessage(code) {
+        var m={
+            "gpx-running":t("GPX Bluetooth transfer running","GPX-Bluetooth-Übertragung läuft"),
+            "helper-offline":t("Bluetooth helper offline","Bluetooth-Dienst offline"),
+            "missing-dependency":t("Python D-Bus / GLib missing","Python D-Bus / GLib fehlt"),
+            "bluetooth-off":t("Bluetooth switched off","Bluetooth ausgeschaltet"),
+            "no-watch":t("No paired Garmin watch found","Keine gekoppelte Garmin-Uhr gefunden"),
+            "ready":t("Choose a paired watch","Gekoppelte Uhr auswählen"),
+            "connecting":t("Connecting over Bluetooth…","Bluetooth-Verbindung wird aufgebaut…"),
+            "reading":t("Reading FIT directory…","FIT-Verzeichnis wird gelesen…"),
+            "importing":t("Downloading activities and health files…","Aktivitäten und Gesundheitsdaten werden geladen…"),
+            "done":t("Bluetooth sync complete","Bluetooth-Sync beendet"),
+            "authentication":t("Additional Garmin authentication required","Weitere Garmin-Authentifizierung nötig"),
+            "unsupported-protocol":t("This watch protocol is not supported yet","Dieses Uhr-Protokoll wird noch nicht unterstützt"),
+            "busy-watch":t("Watch already in use by another client","Uhr wird von einem anderen Client verwendet"),
+            "not-paired":t("Pair the watch in system settings","Uhr in den Systemeinstellungen koppeln"),
+            "service-timeout":t("Bluetooth services unavailable","Bluetooth-Dienste nicht verfügbar"),
+            "timeout":t("Watch did not respond","Uhr antwortet nicht"),
+            "download-rejected":t("Watch declined the download","Uhr hat den Download abgelehnt"),
+            "bad-size":t("Invalid transfer size","Ungültige Übertragungsgröße"),
+            "bad-transfer":t("Transfer integrity check failed","Übertragungsprüfung fehlgeschlagen"),
+            "bad-frame":t("Invalid protocol frame","Ungültiger Protokollrahmen"),
+            "bad-directory":t("Invalid watch file directory","Ungültiges Uhr-Dateiverzeichnis"),
+            "bluetooth-error":t("Check Bluetooth, pairing and helper access","Bluetooth, Kopplung und Dienstzugriff prüfen")
+        }
+        return m[code] || message(code)
     }
     function summary(r) {
         var a=[]
@@ -65,13 +223,582 @@ MainView {
         if(present(r.up)) a.push("↑ "+heightText(r.up))
         return a.join("   ·   ")
     }
+    function healthValue(v) {
+        return v===Math.round(v)?String(v):Number(v).toFixed(1)
+    }
+    function healthUnit(m) {
+        return m.unit==="breaths/min"?t("breaths/min","Atemzüge/min"):m.unit==="steps"?t("steps","Schritte"):m.unit==="floors"?t("floors","Etagen"):m.unit==="years"?t("years","Jahre"):m.unit==="load"?t("load","Belastung"):m.unit
+    }
+    function metricValue(m) {
+        var v=m.measured||{}, result=[]
+        if(present(v.latest)) result.push(t("Latest","Letzter Wert")+" "+healthValue(v.latest)+" "+healthUnit(m))
+        if(present(v.recorded)) result.push(healthValue(v.recorded)+" "+healthUnit(m))
+        if(present(v.average)) result.push(t("Average","Mittelwert")+" "+healthValue(v.average)+" "+healthUnit(m))
+        else if(present(v.sample_average)) result.push(t("Sample mean","Messwertmittel")+" "+healthValue(v.sample_average)+" "+healthUnit(m))
+        if(present(v.minimum)) result.push(t("Min.","Min.")+" "+healthValue(v.minimum))
+        if(present(v.maximum)) result.push(t("Max.","Max.")+" "+healthValue(v.maximum))
+        return result.join("   ·   ")
+    }
+    function trackingNumber(m,v) {
+        if(m.key==="walking_distance") {
+            // Keep a small non-zero walking distance distinguishable from zero.
+            return Number(v).toFixed(v>0 && v<0.01?5:2)
+        }
+        return periodNumber(v)
+    }
+    function floorExplanation(z) {
+        var note=t("Estimate from daily ascent (3 m per floor), not watch floor count.","Schätzung aus Tagesaufstieg (3 m je Etage), kein Etagenzähler der Uhr.")
+        if(present(z.ascent_m)) note+="\n"+t("Recorded ascent","Erfasster Aufstieg")+" "+Number(z.ascent_m*(imperial?3.28084:1)).toFixed(3)+(imperial?" ft":" m")
+        return note
+    }
+    function isCalorie(key) {
+        return ["calories","active_calories","resting_calories"].indexOf(key)>=0
+    }
+    function calorieTitle(m,z,period) {
+        if(period && z.derived_days>0 && z.direct_days>0)
+            return t("Recorded + calculated total","Erfasste + berechnete Summe")
+        var calculated=period?z.derived_days>0:m.derived
+        if(calculated)
+            return !period && m.partial?t("Calculated subtotal","Berechnete Teilsumme"):t("Calculated total","Berechnete Summe")
+        return !period && m.partial?t("Recorded subtotal","Erfasste Teilsumme"):t("Recorded total","Erfasste Summe")
+    }
+    function calorieDays(n) { return n+" "+(n===1?t("day","Tag"):t("days","Tage")) }
+    function matchedCalories(z,period) {
+        if(!present(z.paired_total) || !present(z.paired_active) || !present(z.paired_resting)) return ""
+        var text=t("Matched total − active","Passend: Gesamt − aktiv")
+        if(period) text+=" ("+calorieDays(z.matched_days)+")"
+        return text+": "+periodNumber(z.paired_total)+" − "+periodNumber(z.paired_active)+" = "+periodNumber(z.paired_resting)+" kcal"
+    }
+    function counterText(m) {
+        var v=m.measured||{}, text=(isCalorie(m.key)?calorieTitle(m,v,false):m.estimated?t("Estimated total","Geschätzte Summe"):t("Recorded total","Erfasste Summe"))+" "+trackingNumber(m,v.recorded)+" "+healthUnit(m)
+        if(m.estimated) text+="\n"+floorExplanation(v)
+        if(isCalorie(m.key)) {
+            if(m.key==="resting_calories") {
+                var matched=matchedCalories(v,false)
+                if(matched) text+="\n"+matched
+            }
+            if(m.calorie_source==="snapshot")
+                text+="\n"+t("Local TrueUp snapshot","Lokaler TrueUp-Datensatz")+(m.derived?" · "+t("calculated","berechnet"):"")
+            if(m.key==="resting_calories" && m.partial)
+                text+="\n"+t("Only compatible recordings included","Nur passende Aufzeichnungen berücksichtigt")
+        }
+        if(m.key==="walking_distance") text+="\n"+t("Walking only · excludes running and cycling","Nur Gehen · ohne Laufen und Radfahren")
+        if(m.key==="intensity_minutes")
+            text+="\n"+t("Moderate","Moderat")+" "+m.moderate+" min · "+t("Vigorous","Intensiv")+" "+m.vigorous+" min × 2"
+        if(m.through) text+="\n"+t("Through","Bis")+" "+Qt.formatDateTime(new Date(m.through*1000),"dd.MM. HH:mm")
+        if(m.partial) text+=" · "+t("Partial counter","Unvollständiger Zähler")
+        return text
+    }
+    function localDay() { return Qt.formatDate(new Date(),"yyyy-MM-dd") }
+    function fitDate(stamp) {
+        return stamp?Qt.formatDateTime(new Date(stamp*1000),"dd.MM.yyyy · HH:mm"):t("Unknown date","Unbekanntes Datum")
+    }
+    function dateText(day) {
+        var p=day.split("-")
+        return p.length===3?(de?p[2]+"."+p[1]+"."+p[0]:day):day
+    }
+    function shiftDay(day,delta) {
+        var p=day.split("-")
+        return new Date(Date.UTC(Number(p[0]),Number(p[1])-1,Number(p[2])+delta)).toISOString().slice(0,10)
+    }
+    function durationText(s) {
+        var n=Math.round(s/60)
+        return Math.floor(n/60)+" h "+("0"+n%60).slice(-2)+" min"
+    }
+    function loadDay(day,scroll) {
+        page=4; healthMode="daily"; selected=null; healthDay=day
+        if(fromCalendar) calendarDay=day
+        if(scroll!==false) { dayStats={loading:true}; feed.positionViewAtBeginning() }
+        var token=++dayRequest
+        py.call("mobile.daily_health",[day],function(result) {
+            if(page===4 && healthMode==="daily" && healthDay===day && dayRequest===token) dayStats=result
+        })
+    }
+    function loadPeriod(mode,anchor,scroll) {
+        page=6; selected=null; fromCalendar=false; dayRequest++
+        periodMode=mode; periodAnchor=anchor||currentDay
+        if(scroll!==false) { periodData={loading:true}; feed.positionViewAtBeginning() }
+        var token=++periodRequest
+        py.call("mobile.period_stats",[periodMode,periodAnchor],function(result) {
+            if(page===6 && periodRequest===token) periodData=result
+        })
+    }
+    function openScale(kind) {
+        var target=kind==="bpm"?8:7
+        go(target)
+        scaleSelection=null; scaleSources={loading:true}
+        var token=++scaleRequest
+        py.call(target===8?"mobile.bpm_sources":"mobile.scale_sources",[],function(result) {
+            if(page===target && scaleRequest===token) { scaleSources=result; refresh() }
+        })
+    }
+    function loadScale(source,days) {
+        scaleSelection=source; scaleDays=days; scaleResult={loading:true}
+        feed.positionViewAtBeginning()
+        var token=++scaleRequest, target=page
+        py.call(target===8?"mobile.bpm_detail":"mobile.scale_detail",[source.file,source.profile,days],function(result) {
+            if(page===target && scaleRequest===token) scaleResult=result
+        })
+    }
+    function openStatistics(day) {
+        periodOrigin=page
+        loadPeriod(periodMode,day||currentDay)
+    }
+    function periodCaption() {
+        var p=periodData||{}
+        if(p.start && p.end) return p.mode==="year"?p.start.slice(0,4):dateText(p.start)+" – "+dateText(p.end)
+        return p.error?t("Unavailable","Nicht verfügbar"):t("Loading…","Lade…")
+    }
+    function periodMetric(m) {
+        // Preserve the actual stored data; convert display units only.
+        var factor=1, unit=m.unit, result={}, key
+        if(imperial && unit==="km") {factor=0.621371;unit="mi"}
+        if(imperial && unit==="m" && m.key==="ascent") {factor=3.28084;unit="ft"}
+        if(factor===1) return m
+        for(key in m) result[key]=m[key]
+        result.unit=unit
+        result.points=(m.points||[]).map(function(p){return [p[0],p[1]*factor]})
+        if(m.range) result.range=m.range.map(function(v){return v*factor})
+        if(m.ranges) result.ranges=m.ranges.map(function(p){return [p[0],p[1]*factor,p[2]*factor]})
+        result.measured={}
+        for(key in m.measured) result.measured[key]=["recorded","total","mean","minimum","maximum"].indexOf(key)>=0?m.measured[key]*factor:m.measured[key]
+        return result
+    }
+    function periodNumber(v) {
+        if(Math.round(v)===v) return String(v)
+        return Number(v).toFixed(Math.abs(v)<1?2:1)
+    }
+    function fitnessText(m,days) {
+        var z=m.measured||{}, suffix=" "+healthUnit(m)
+        var text=t("Latest recorded","Zuletzt erfasst")+" "+healthValue(z.latest)+suffix+" · "+dateText(z.latest_day)
+        if(typeof days==="number") {
+            text+="\n"+z.days+"/"+days+" "+t("recorded days","Tage mit Messwerten")
+            if(present(z.change)) text+=" · "+t("Change","Änderung")+" "+(z.change>0?"+":"")+healthValue(z.change)+suffix
+        } else {
+            if(z.latest_day!==healthDay)
+                text+="\n"+t("Earlier reading · no measurement on this day","Älterer Wert · keine Messung an diesem Tag")
+            if((m.points||[]).length)
+                text+="\n"+t("Last 30 days · recorded updates only","Letzte 30 Tage · nur erfasste Aktualisierungen")
+            else
+                text+="\n"+t("No updates in the last 30 days","Keine Aktualisierungen in den letzten 30 Tagen")
+        }
+        return text
+    }
+    function isBreathing(key) {
+        return key==="respiration" || key==="spo2"
+    }
+    function breathingText(m,days) {
+        var z=m.measured||{}, unit=" "+healthUnit(m)
+        if(typeof days==="number") {
+            var text=z.days+"/"+days+" "+t("recorded days","Tage mit Messwerten")
+            if(present(z.mean)) text+=" · "+t("Mean","Mittelwert")+" "+healthValue(z.mean)+unit
+            if(present(z.minimum) && present(z.maximum))
+                text+="\n"+t("Range of daily means","Spanne der Tagesmittel")+" "+healthValue(z.minimum)+"–"+healthValue(z.maximum)+unit
+            if(present(z.sample_count))
+                text+="\n"+z.sample_count+" "+t("samples","Messwerte")+" · "+t("Sample range","Messwertspanne")+" "+healthValue(z.sample_minimum)+"–"+healthValue(z.sample_maximum)+unit
+            return text
+        }
+        var body=t("Sample mean","Messwertmittel")+" "+healthValue(z.sample_average)+unit
+        body+=" · "+t("Range","Spanne")+" "+healthValue(z.minimum)+"–"+healthValue(z.maximum)+unit
+        body+="\n"+t("Latest","Letzter Wert")+" "+healthValue(z.latest)+unit
+        if(present(z.latest_stamp)) body+=" · "+Qt.formatDateTime(new Date(z.latest_stamp*1000),"HH:mm")
+        if(present(z.sample_count)) body+=" · "+z.sample_count+" "+t("samples","Messwerte")
+        return body
+    }
+    function trainingText(m,days) {
+        var z=m.measured||{}, period=typeof days==="number", value=""
+        if(m.key==="training_status") {
+            value=(de?z.latest_de:z.latest_en)+" ("+t("code","Code")+" "+z.latest_code+")"
+        } else if(m.key==="recovery_time") {
+            value=durationText(z.latest*3600)
+        } else if(m.key==="training_readiness") {
+            value=healthValue(z.latest)+"/100 · "+(de?z.band_de:z.band_en)
+        } else {
+            value=healthValue(z.latest)
+        }
+        var body=t("Latest recorded","Zuletzt erfasst")+" "+value+" · "+dateText(z.latest_day)
+        if(!period && present(z.latest_stamp)) body+=" · "+Qt.formatDateTime(new Date(z.latest_stamp*1000),"HH:mm")
+        if(!period && z.latest_day!==healthDay)
+            body+="\n"+t("Earlier recording · not a current reading","Ältere Aufzeichnung · kein aktueller Wert")
+        if(period) {
+            body+="\n"+z.days+"/"+days+" "+t("recorded days","Tage mit Messwerten")
+            if(m.key==="training_status") {
+                var labels=m.categories||[],counts=z.counts||[],bits=[]
+                for(var j=0;j<labels.length;j++) if(counts[j])
+                    bits.push((de?labels[j].de:labels[j].en)+": "+counts[j])
+                if(bits.length) body+="\n"+bits.join(" · ")
+            } else if(m.key==="training_readiness") {
+                if(present(z.mean)) body+=" · "+t("Mean of latest daily scores","Mittel der letzten Tageswerte")+" "+healthValue(z.mean)+"/100"
+                if(present(z.minimum) && present(z.maximum))
+                    body+="\n"+t("Range of latest daily scores","Spanne der letzten Tageswerte")+" "+healthValue(z.minimum)+"–"+healthValue(z.maximum)+"/100"
+                if(m.granularity==="month") body+="\n"+t("Monthly means · whiskers show range of daily scores","Monatsmittel · Striche zeigen die Spanne der Tageswerte")
+            } else if(present(z.minimum) && present(z.maximum)) {
+                var range=m.key==="recovery_time"?durationText(z.minimum*3600)+" – "+durationText(z.maximum*3600):healthValue(z.minimum)+"–"+healthValue(z.maximum)
+                body+="\n"+t("Range of recorded daily values","Spanne erfasster Tageswerte")+" "+range
+            }
+        } else if((m.points||[]).length) {
+            body+="\n"+t("Last 30 days · latest recorded per day","Letzte 30 Tage · letzter erfasster Tageswert")
+        } else {
+            body+="\n"+t("No updates in the last 30 days","Keine Aktualisierungen in den letzten 30 Tagen")
+        }
+        if(m.key==="training_readiness") {
+            if(!period && z.updates_today)
+                body+="\n"+z.updates_today+" "+t("recorded updates on this day","erfasste Aktualisierungen an diesem Tag")+
+                    " · "+t("Range","Spanne")+" "+z.today_minimum+"–"+z.today_maximum+"/100"
+            body+="\n"+t("Level based on Garmin's published score bands; recorded score only.","Stufe nach veröffentlichten Garmin-Wertbereichen; nur erfasster Wert.")
+        }
+        if(m.key==="recovery_time") body+="\n"+t("Estimate at recording time, not a live countdown.","Schätzung zum Aufzeichnungszeitpunkt, kein Live-Countdown.")
+        if(z.provisional || z.provisional_days)
+            body+="\n"+t("* Status label based on an unverified FIT code mapping.","* Statusbezeichnung basiert auf nicht bestätigter FIT-Code-Zuordnung.")
+        return body
+    }
+    function periodMetricText(m,days) {
+        var z=m.measured||{}, unit=m.unit==="count"?"":m.unit==="days"?t("days","Tage"):healthUnit(m), suffix=unit?" "+unit:""
+        if(m.fitness_trend) return fitnessText(m,days)
+        if(m.training_trend) return trainingText(m,days)
+        if(isBreathing(m.key)) return breathingText(m,days)
+        if(m.health_total) {
+            var text=(isCalorie(m.key)?calorieTitle(m,z,true):m.estimated?t("Estimated total","Geschätzte Summe"):t("Recorded total","Erfasste Summe"))+" "+trackingNumber(m,z.total)+suffix
+            text+="\n"+z.days+"/"+days+" "+t("recorded days","Tage mit Messwerten")
+            if(present(z.mean)) text+=" · "+t("Daily mean","Tagesmittel")+" "+trackingNumber(m,z.mean)+suffix
+            if(m.estimated) text+="\n"+floorExplanation(z)
+            if(isCalorie(m.key) && present(z.derived_days)) {
+                if(z.derived_days || m.key==="resting_calories")
+                    text+="\n"+t("Recorded","Erfasst")+": "+calorieDays(z.direct_days)+" · "+t("Calculated","Berechnet")+": "+calorieDays(z.derived_days)
+                if(m.key==="resting_calories") {
+                    if(z.snapshot_days) text+="\n"+t("Local snapshots","Lokale Datensätze")+": "+calorieDays(z.snapshot_days)
+                    var matched=matchedCalories(z,true)
+                    if(matched) text+="\n"+matched
+                }
+            }
+            if(m.key==="walking_distance") text+="\n"+t("Walking only · excludes running and cycling","Nur Gehen · ohne Laufen und Radfahren")
+            if(m.key==="intensity_minutes")
+                text+="\n"+t("Moderate","Moderat")+" "+z.moderate+" min · "+t("Vigorous","Intensiv")+" "+z.vigorous+" min × 2"
+            if((m.partial||[]).length) text+="\n"+t("Lighter bars: partial totals","Hellere Balken: Teilsummen")
+            return text
+        }
+        if(m.mode==="bar") {
+            var text=t("Total","Gesamt")+" "+periodNumber(z.total)+suffix
+            if(present(z.known) && z.known<z.count)
+                text+=" · "+z.known+"/"+z.count+" "+t("activities with value","Aktivitäten mit Messwert")
+            if((m.partial||[]).length) text+="\n"+t("Lighter bars: partial totals","Hellere Balken: Teilsummen")
+            return text
+        }
+        var text=(z.days||0)+"/"+days+" "+t("recorded days","Tage mit Messwerten")
+        if(m.mode==="status" || m.mode==="status_months") {
+            var labels=m.categories||[], counts=z.counts||[], bits=[]
+            for(var k=0;k<labels.length;k++) if(counts[k])
+                bits.push((de?labels[k].de:labels[k].en)+": "+counts[k])
+            return text+(bits.length?"\n"+bits.join(" · "):"")
+        }
+        if(present(z.mean)) text+=" · "+t("Mean","Mittelwert")+" "+periodNumber(z.mean)+suffix
+        if(present(z.minimum) && present(z.maximum))
+            text+="\n"+t("Daily value range","Spanne der Tageswerte")+" "+periodNumber(z.minimum)+"–"+periodNumber(z.maximum)+suffix
+        if(m.key==="sleep_hours") text+="\n"+t("Recorded light + deep + REM; partial stages may undercount.","Aufgezeichnete Leicht-, Tief- und REM-Phasen; unvollständige Phasen können die Dauer unterschätzen.")
+        return text
+    }
+    function snapshotPreview(row) {
+        var bits=[], metrics=row.metrics||[]
+        for(var i=0;i<metrics.length;i++) {
+            var m=metrics[i], v=m.measured||{}
+            var n=present(v.average)?v.average:present(v.recorded)?v.recorded:v.sample_average
+            if(present(n) && ["heart_rate","spo2","respiration","stress","rmssd"].indexOf(m.key)>=0)
+                bits.push(healthValue(n)+" "+healthUnit(m))
+        }
+        return bits.slice(0,4).join("  ·  ")||t("Open recording","Aufzeichnung öffnen")
+    }
+    function pdfErrorMessage(error) {
+        var messages={
+            offline:t("Report helper offline. Install the complete release ZIP or restart openexpress-report.service.","Berichtsdienst offline. Vollständiges Release-ZIP installieren oder openexpress-report.service neu starten."),
+            busy:t("Another PDF export is running.","Ein anderer PDF-Export läuft."),
+            invalid:t("Invalid report date or period.","Ungültiges Berichtsdatum oder Zeitraum."),
+            expired:t("Export request expired. Please try again.","Exportanfrage abgelaufen. Bitte erneut versuchen."),
+            interrupted:t("Export interrupted by helper restart.","Export durch Neustart des Dienstes unterbrochen."),
+            write:t("Cannot save PDF in Downloads. Check free space and folder access.","PDF kann nicht in Downloads gespeichert werden. Speicherplatz und Ordnerzugriff prüfen."),
+            generate:t("Could not generate the report from local data.","Bericht konnte nicht aus lokalen Daten erstellt werden.")
+        }
+        return messages[error]||t("PDF export failed.","PDF-Export fehlgeschlagen.")
+    }
+    function exportReport(mode,anchor) {
+        if(pdfRequesting) return
+        pdfRequesting=true; pdfFeedback={}
+        py.call("mobile.request_report",[mode,anchor,de],function(result) {
+            pdfRequesting=false
+            pdfFeedback=result&&result.ok?result:{code:"error",error:result?result.error:"generate"}
+            poll()
+        })
+    }
+    function manualLabel(kind) {
+        return kind==="scale"?t("Weight","Gewicht"):kind==="bpm"?t("Blood pressure","Blutdruck"):t("Pulse","Puls")
+    }
+    function manualErrorMessage(code) {
+        var messages={
+            "invalid-date":t("Enter a valid date (YYYY-MM-DD, 1989–2199).","Gültiges Datum eingeben (JJJJ-MM-TT, 1989–2199)."),
+            "invalid-time":t("Enter a valid time (HH:MM or HH:MM:SS).","Gültige Uhrzeit eingeben (HH:MM oder HH:MM:SS)."),
+            "invalid-weight":t("Enter a positive weight in kg, using up to three decimal places.","Positives Gewicht in kg mit bis zu drei Nachkommastellen eingeben."),
+            "invalid-pressure":t("Enter both pressure values as positive whole numbers; systolic must not be lower than diastolic.","Beide Blutdruckwerte als positive Ganzzahlen eingeben; systolisch darf nicht kleiner als diastolisch sein."),
+            "invalid-pulse":t("Enter a whole pulse value from 1 to 254 bpm.","Puls als Ganzzahl von 1 bis 254 bpm eingeben."),
+            "duplicate":t("This exact measurement is already saved.","Dieser identische Messwert ist bereits gespeichert."),
+            "stale":t("Entry has changed. Cancel and reopen it.","Eintrag wurde geändert. Abbrechen und erneut öffnen."),
+            "limit":t("Manual entry storage limit reached.","Speicherlimit für manuelle Messwerte erreicht.")
+        }
+        return messages[code]||t("Measurement could not be saved.","Messwert konnte nicht gespeichert werden.")
+    }
+    function openManual(day) {
+        page=9; selected=null; fromCalendar=false; manualDay=day||localDay()
+        manualDraft=null; manualError=""; manualData={loading:true}
+        var request=++manualRequest
+        feed.positionViewAtBeginning()
+        py.call("mobile.manual_entries",[manualDay],function(result){
+            if(page===9 && request===manualRequest) manualData=result
+        })
+    }
+    function beginManual(kind,existing) {
+        manualRequest++; manualError=""
+        manualDraft=existing||{kind:kind,date:manualDay||localDay(),time:Qt.formatTime(new Date(),"HH:mm"),values:{}}
+    }
+    function cancelManual() { if(!manualBusy) openManual(manualDay) }
+    function saveManual(fields) {
+        if(!manualDraft || manualBusy) return
+        manualBusy=true; manualError=""
+        var entry=manualDraft
+        py.call("mobile.manual_save",[entry.kind,fields.date,fields.time,fields,entry.id||null,present(entry.version)?entry.version:null],function(result){
+            manualBusy=false
+            if(result && result.ok) {openManual(result.entry.date);refresh()}
+            else manualError=manualErrorMessage(result?result.error:"")
+        })
+    }
+    function deleteManual() {
+        if(!manualDraft || !manualDraft.id || manualBusy) return
+        manualBusy=true;manualError=""
+        py.call("mobile.manual_delete",[manualDraft.id,manualDraft.version],function(result){
+            manualBusy=false
+            if(result && result.ok) {openManual(result.day);refresh()}
+            else manualError=manualErrorMessage(result?result.error:"")
+        })
+    }
+    function scaleHealthDates() {
+        var dates=(dataSet.wellness_days||[]).concat(dataSet.scale_days||[],dataSet.bpm_days||[],dataSet.manual_pulse_days||[])
+        return dates.filter(function(day,i){return dates.indexOf(day)===i}).sort().reverse()
+    }
+    function scaleValue(v) { return String(Math.round(Number(v)*100)/100) }
+    function scaleCalendarText(values) {
+        var fields=[["weight","Weight","Gewicht","kg"],["bmi","BMI","BMI","kg/m²"],
+                    ["fat","Body fat","Körperfett","%"],["water","Body water","Körperwasser","%"],
+                    ["muscle","Muscle mass","Muskelmasse","kg"],["bone","Bone mass","Knochenmasse","kg"]]
+        var result=[]
+        for(var i=0;i<fields.length;i++) {
+            var f=fields[i]
+            if(present(values[f[0]])) result.push((de?f[2]:f[1])+" "+scaleValue(values[f[0]])+" "+f[3])
+        }
+        return result.join(" · ")
+    }
+    function scaleMetricText(m,days,annual) {
+        var z=m.measured||{}, unit=" "+m.unit
+        var latest=z.latest_stamp||z.date||""
+        var text=(z.latest_tied?t("Multiple readings at the latest time","Mehrere Messungen zur letzten Uhrzeit"):t("Latest recorded","Zuletzt erfasst")+" "+scaleValue(z.latest)+unit)+" · "+latest.replace("T"," ")
+        if(present(z.days)) {
+            text+="\n"+z.days+"/"+days+" "+t("recorded days","Tage mit Messwerten")
+            if(present(z.mean)) text+=" · "+t("Daily mean","Tagesmittel")+" "+scaleValue(z.mean)+unit
+            if(present(z.change)) text+="\n"+t("Change","Änderung")+" "+(z.change>0?"+":"")+scaleValue(z.change)+unit
+            if(present(z.minimum) && present(z.maximum)) text+=" · "+t("Daily value range","Spanne der Tageswerte")+" "+scaleValue(z.minimum)+"–"+scaleValue(z.maximum)+unit
+        } else {
+            text+="\n"+z.count+" "+t("measurements","Messungen")
+            if(z.count>1) text+=" · "+t("Measured range","Messwertspanne")+" "+scaleValue(z.minimum)+"–"+scaleValue(z.maximum)+unit
+        }
+        return text
+    }
+    function bpText(values) {
+        if(values.tied) return t("Multiple readings at the latest time","Mehrere Messungen zur letzten Uhrzeit")
+        if(!present(values.systolic) || !present(values.diastolic)) return ""
+        var text=scaleValue(values.systolic)+"/"+scaleValue(values.diastolic)+" mmHg"
+        if(present(values.pulse)) text+=" · "+t("Pulse","Puls")+" "+scaleValue(values.pulse)+" bpm"
+        return text
+    }
+    function bpSummary(z,days) {
+        var stamp=(z.latest_stamp||"").replace("T"," ")
+        var text=z.latest_tied?t("Multiple readings at the latest time","Mehrere Messungen zur letzten Uhrzeit")+" · "+stamp:
+            t("Latest recorded","Zuletzt erfasst")+" "+bpText({systolic:z.latest_systolic,diastolic:z.latest_diastolic,pulse:z.latest_pulse})+" · "+stamp
+        text+="\n"+t("Mean","Mittelwert")+" "+scaleValue(z.mean_systolic)+"/"+scaleValue(z.mean_diastolic)+" mmHg"
+        if(present(z.days)) text+=" · "+z.days+"/"+days+" "+t("recorded days","Tage mit Messwerten")
+        text+="\n"+t("Recorded range (systolic / diastolic)","Erfasste Spanne (systolisch / diastolisch)")+" "+scaleValue(z.min_systolic)+"–"+scaleValue(z.max_systolic)+" / "+scaleValue(z.min_diastolic)+"–"+scaleValue(z.max_diastolic)+" mmHg"
+        return text
+    }
     function buildRows() {
         var list=[], d=dataSet, l=live, a=stats, i, r
         function add(title,body,action,value,kind) {
             list.push({heading:title,body:body||"",action:action||"",value:value,kind:kind||""})
         }
         function section(title) { add(title,"","","","section") }
-        function activity(row) { add(sport(row.sport)+"   /   "+row.title,summary(row),"open",row) }
+        function pdfControls(mode,anchor) {
+            var service=info.report_export||{}, p=pdfFeedback.code?pdfFeedback:service
+            var working=pdfRequesting || service.code==="queued" || service.code==="running" || p.code==="queued" || p.code==="running"
+            if(working) add(t("Creating health PDF…","Gesundheits-PDF wird erstellt…"),t("The file will be saved locally in Downloads.","Die Datei wird lokal in Downloads gespeichert."))
+            else add(t("Export health report as PDF","Gesundheitsbericht als PDF exportieren"),t("Charts and recorded values · saved locally in Downloads","Diagramme und Messwerte · lokal in Downloads gespeichert"),"pdf_report",{mode:mode,anchor:anchor})
+            if(p.code==="done" && p.file) add(t("PDF saved","PDF gespeichert"),"~/Downloads/"+p.file+"\n"+t("Open with your file manager.","Im Dateimanager öffnen."))
+            else if(p.code==="error") add(t("PDF export failed","PDF-Export fehlgeschlagen"),pdfErrorMessage(p.error))
+            else if(!service.online && !working) add(t("Report helper offline","Berichtsdienst offline"),t("Install the complete release ZIP to enable PDF export.","Vollständiges Release-ZIP installieren, um PDF-Export zu aktivieren."))
+        }
+        function scaleSection(value,days,annual) {
+            var r=value||{}, periods=typeof days==="number", items=periods?(r.charts||[]):(r.metrics||[])
+            section(t("BODY MEASUREMENTS","KÖRPERMESSWERTE"))
+            if(r.error==="limit") add(t("Scale history too large","Waagenverlauf zu groß"),t("Remove some source selections to continue.","Einige Quellauswahlen entfernen, um fortzufahren."),"scale")
+            else if(!r.included && !r.manual) {
+                add(r.available?t("Choose your scale reports","Eigene Waagenberichte auswählen"):t("No scale report imported","Kein Waagenbericht importiert"),
+                    r.available?t("Include only measurements belonging to you.","Nur eigene Messwerte einbeziehen."):t("Import a Garmin Index weight report or FIT file.","Garmin-Index-Gewichtsbericht oder FIT-Datei importieren."),"scale")
+            } else {
+                if(!items.length) add(t(periods?"No scale readings in this period":"No scale readings for this day",periods?"Keine Waagenmesswerte im Zeitraum":"Keine Waagenmesswerte für diesen Tag"))
+                else {
+                    add(r.count+" "+t("recorded measurements","aufgezeichnete Messungen"),
+                        periods?(r.days+"/"+days+" "+t("days with scale readings","Tage mit Waagenmesswerten")+". "+(annual?t("Monthly means of latest daily values; whiskers show the daily value range.","Monatsmittel der letzten Tageswerte; Striche zeigen die Spanne der Tageswerte."):t("Latest recorded value per day; gaps mean no reading.","Letzter erfasster Tageswert; Lücken bedeuten fehlende Messwerte."))):t("Actual recordings on this date; no carried-forward values.","Tatsächliche Aufzeichnungen am gewählten Datum; keine aus Vortagen übernommenen Werte."),"","","hero")
+                    for(var k=0;k<items.length;k++) {
+                        var m=items[k]
+                        add((de?m.de:m.en)+" ("+m.unit+")",scaleMetricText(m,days,annual),"",m,periods?"period_chart":"chart")
+                    }
+                }
+                if(r.included) add(t("Included scale sources","Einbezogene Waagenquellen"),r.included+" "+t("selected · metric units","ausgewählt · metrische Einheiten"),"scale")
+            }
+            if(r.manual) add(t("Manual weight entries","Manuelle Gewichtseinträge"),r.manual+" "+t("in your history","im Verlauf"))
+            if(r.missing) add(t("Some selected reports are unavailable","Einige ausgewählte Berichte fehlen"),t("A changed report must be selected again.","Geänderte Berichte müssen erneut ausgewählt werden."),"scale")
+            if(r.conflicts) add(t("Conflicting values omitted","Widersprüchliche Werte ausgelassen"),r.conflicts+" "+t("fields with differing values at the same recorded time","Felder mit verschiedenen Werten zur gleichen Aufzeichnungszeit"))
+        }
+        function bpmSection(value,days,annual,standalone) {
+            var r=value||{}, periods=typeof days==="number"
+            section(t("BLOOD PRESSURE","BLUTDRUCK"))
+            if(r.error==="limit") add(t("Blood-pressure history too large","Blutdruckverlauf zu groß"),t("Remove some source selections to continue.","Einige Quellauswahlen entfernen, um fortzufahren."),"bpm")
+            else if(!standalone && !r.included && !r.manual) {
+                add(r.available?t("Choose your blood pressure reports","Eigene Blutdruckberichte auswählen"):t("No blood pressure report imported","Kein Blutdruckbericht importiert"),
+                    r.available?t("Include only measurements belonging to you.","Nur eigene Messwerte einbeziehen."):t("Import a Garmin Index BPM report or FIT file.","Garmin-Index-BPM-Bericht oder FIT-Datei importieren."),"bpm")
+            } else {
+                if(!r.pressure) add(t(periods?"No blood pressure readings in this period":"No blood pressure readings for this day",periods?"Keine Blutdruckmesswerte im Zeitraum":"Keine Blutdruckmesswerte für diesen Tag"))
+                else {
+                    add(r.count+" "+t("recorded measurements","aufgezeichnete Messungen"),
+                        periods?(annual?t("Monthly means of recorded daily means; missing months stay blank.","Monatsmittel der erfassten Tagesmittelwerte; fehlende Monate bleiben leer."):t("Daily means of recorded pressure pairs; gaps mean no reading.","Tagesmittel der erfassten Blutdruckpaare; Lücken bedeuten fehlende Messwerte.")):t("Actual pressure pairs at their recorded times.","Tatsächliche Blutdruckpaare zu ihren Aufzeichnungszeiten."),"","","hero")
+                    add(t("Systolic / diastolic (mmHg)","Systolisch / diastolisch (mmHg)"),bpSummary(r.pressure.measured,days),"",r.pressure,"bpm_chart")
+                    if(r.pulse) add((de?r.pulse.de:r.pulse.en)+" (bpm)",scaleMetricText(r.pulse,days,annual),"",r.pulse,periods?"period_chart":"chart")
+                    else add(t("Pulse with blood pressure","Puls bei Blutdruckmessung"),t("Not recorded in these measurements","In diesen Messungen nicht erfasst"))
+                    if(!periods) {
+                        var records=r.records||[]
+                        for(var k=0;k<records.length;k++) {
+                            var v=records[k]
+                            add(v.date.replace("T"," "),bpText(v))
+                        }
+                        if(r.count>records.length) add(t("Showing latest 20 recordings","Letzte 20 Aufzeichnungen angezeigt"))
+                    }
+                }
+                if(!standalone && r.included) add(t("Included blood pressure sources","Einbezogene Blutdruckquellen"),r.included+" "+t("selected","ausgewählt"),"bpm")
+            }
+            if(r.missing) add(t("Some selected reports are unavailable","Einige ausgewählte Berichte fehlen"),t("A changed report must be selected again.","Geänderte Berichte müssen erneut ausgewählt werden."),"bpm")
+            if(!standalone && r.manual) add(t("Manual blood pressure entries","Manuelle Blutdruckeinträge"),r.manual+" "+t("in your history","im Verlauf"))
+            if(r.conflicts) add(t("Conflicting pulse values omitted","Widersprüchliche Pulswerte ausgelassen"),r.conflicts+" "+t("paired readings with different pulse values at the same time","Messpaare mit verschiedenen Pulswerten zur gleichen Zeit"))
+        }
+        function pulseSection(value,days,annual) {
+            var r=value||{}, m=r.chart, periods=typeof days==="number"
+            if(!r.manual && !m) return
+            section(t("STANDALONE PULSE","SEPARATE PULSMESSUNGEN"))
+            if(!m) add(t("No pulse readings for this time range","Keine Pulsmesswerte im Zeitraum"))
+            else {
+                var body=scaleMetricText(m,days,annual)
+                if(!periods) body+=" · "+t("Mean","Mittelwert")+" "+scaleValue(m.measured.mean)+" bpm"
+                add((de?m.de:m.en)+" (bpm)",body,"",m,periods?"period_chart":"chart")
+            }
+        }
+        function breathingSection(items,days) {
+            var isPeriod=typeof days==="number"
+            var names=[["respiration","Respiration rate","Atemfrequenz"],
+                       ["spo2","Blood oxygen saturation (SpO₂)","Sauerstoffsättigung (SpO₂)"]]
+            section(t("RESPIRATION & BLOOD OXYGEN","ATMUNG & BLUTSAUERSTOFF"))
+            var available=0
+            for(var k=0;k<names.length;k++) {
+                var n=names[k], found=null
+                for(var j=0;j<items.length;j++) if(items[j].key===n[0]) { found=items[j];break }
+                if(found) {
+                    available++
+                    var name=isPeriod?(de?found.de:found.en):(de?n[2]:n[1])
+                    add(name+" ("+healthUnit(found)+")",breathingText(found,days),"",found,isPeriod?"period_chart":"chart")
+                } else {
+                    var note=isPeriod?t("No supported readings in this period","Keine unterstützten Messwerte in diesem Zeitraum"):t("Not recorded in supported files on this day","An diesem Tag nicht in unterstützten Dateien erfasst")
+                    if(n[0]==="spo2") note+="\n"+t("On your watch, check whether automatic Pulse Ox recording is enabled.","Prüfe auf der Uhr, ob die automatische Pulsoximeter-Aufzeichnung aktiviert ist.")
+                    add(de?n[2]:n[1],note)
+                }
+            }
+            if(available)
+                add(t("Recorded monitoring samples","Erfasste Monitoring-Messwerte"),
+                    isPeriod?t("Period mean weights recorded days equally. Health Snapshot and workout readings are not mixed into monitoring data.","Zeitraummittel gewichtet erfasste Tage gleich. Health-Snapshot- und Aktivitätsmesswerte werden nicht mit Monitoring-Daten vermischt."):
+                    t("The graphs use actual sample times. Gaps are unrecorded intervals, not zero readings.","Diagramme verwenden tatsächliche Messzeiten. Lücken sind nicht aufgezeichnete Intervalle, keine Nullwerte."))
+        }
+        function trainingSection(items,days) {
+            var isPeriod=typeof days==="number", hasStatus=false,hasLoad=false,hasRecovery=false,hasReadiness=false,available=0
+            section(t("TRAINING & RECOVERY","TRAINING & ERHOLUNG"))
+            var names=["training_readiness","training_status","acute_load","weekly_load","chronic_load","recovery_time"]
+            for(var k=0;k<names.length;k++) {
+                var m=null
+                for(var j=0;j<items.length;j++) if(items[j].key===names[k] && items[j].training_trend) {m=items[j];break}
+                if(!m) continue
+                available++
+                if(m.key==="training_readiness") hasReadiness=true
+                else if(m.key==="training_status") hasStatus=true
+                else if(m.key==="recovery_time") hasRecovery=true
+                else hasLoad=true
+                var unit=m.key==="recovery_time"?" (h)":m.key==="training_readiness"?" (1–100)":""
+                var kind=(m.points||[]).length?(isPeriod||m.key==="training_status"?"period_chart":"chart"):""
+                add((de?m.de:m.en)+unit,trainingText(m,days),"",m,kind)
+                if(!isPeriod && m.intraday)
+                    add(de?m.intraday.de:m.intraday.en,t("Actual estimates on this day","Tatsächlich erfasste Schätzwerte an diesem Tag"),"",m.intraday,"chart")
+            }
+            var missing=isPeriod?t("No supported readings in this period","Keine unterstützten Messwerte in diesem Zeitraum"):t("No supported recorded value as of this date","Kein unterstützter Messwert bis zu diesem Datum")
+            if(!hasReadiness) add(t("Training readiness","Trainingsbereitschaft"),missing)
+            if(!hasStatus) add(t("Training status","Trainingszustand"),missing)
+            if(!hasLoad) add(t("Training load","Trainingsbelastung"),missing)
+            if(!hasRecovery) add(t("Recovery time","Erholungszeit"),missing)
+            if(available) add(t("Watch-recorded training estimates","Von der Uhr erfasste Trainingsschätzwerte"),
+                isPeriod?t("Load and recovery: latest value per day or month, never summed. Status: recorded day categories; blank dates have no reading.","Belastung und Erholung: letzter Tages- oder Monatswert, nie summiert. Zustand: Kategorien erfasster Tage; leere Daten ohne Messwert."):
+                t("Acute, 7-day and chronic load stay separate. No calculated training advice or predicted recovery time.","Akute, 7-Tage- und chronische Belastung bleiben getrennt. Keine berechneten Trainingsempfehlungen oder vorhergesagte Erholungszeit."))
+        }
+        function fitnessSection(items,days) {
+            var isPeriod=typeof days==="number", hasVO2=false, hasAge=false
+            section(t("FITNESS","FITNESS"))
+            for(var k=0;k<items.length;k++) {
+                var m=items[k]
+                if(!m.fitness_trend) continue
+                if(m.key==="fitness_age") hasAge=true
+                else hasVO2=true
+                add((de?m.de:m.en)+" ("+healthUnit(m)+")",fitnessText(m,days),"",m,
+                    isPeriod?"period_chart":(m.points||[]).length?"chart":"")
+            }
+            var missing=isPeriod?t("No supported readings in this period","Keine unterstützten Messwerte in diesem Zeitraum"):t("No supported recorded value as of this date","Kein unterstützter Messwert bis zu diesem Datum")
+            if(!hasVO2) add(t("VO₂ max","VO₂max"),missing)
+            if(!hasAge) add(t("Fitness age","Fitnessalter"),missing)
+            if(hasVO2 || hasAge)
+                add(t("Recorded estimates","Erfasste Schätzwerte"),
+                    isPeriod?t("Latest update per day or month. Missing dates stay blank. Fitness age is not calculated from VO₂ max.","Letzte Aktualisierung pro Tag oder Monat. Fehlende Daten bleiben leer. Fitnessalter wird nicht aus VO₂max berechnet."):
+                    t("Watch-recorded estimates only. Fitness age may be unavailable even when VO₂ max is present.","Nur von der Uhr erfasste Schätzwerte. Fitnessalter kann trotz vorhandenem VO₂max fehlen."))
+        }
+        function calorieSection(items,days) {
+            var isPeriod=typeof days==="number"
+            var names=[["calories","Total calories burned","Verbrannte Kalorien gesamt"],
+                       ["active_calories","Active calories","Aktive Kalorien"],
+                       ["resting_calories","Resting calories","Ruhekalorien"]]
+            section(t("CALORIES BURNED","VERBRANNTE KALORIEN"))
+            var available=0
+            for(var k=0;k<names.length;k++) {
+                var n=names[k], found=null
+                for(var j=0;j<items.length;j++) if(items[j].key===n[0]) { found=items[j]; break }
+                if(found) {
+                    available++
+                    var name=isPeriod?(de?found.de:found.en):(de?n[2]:n[1])
+                    add(name+(isPeriod?" (kcal)":""),isPeriod?periodMetricText(found,days):counterText(found),"",found,isPeriod?"period_chart":"chart")
+                } else {
+                    var missing=isPeriod?t("No supported readings in this period","Keine unterstützten Messwerte in diesem Zeitraum"):t("Not recorded in supported files","Nicht in unterstützten Dateien erfasst")
+                    if(n[0]==="resting_calories")
+                        missing+="\n"+t("Requires a recorded resting value or matching total and active calories.","Erfordert erfasste Ruhekalorien oder passende Gesamt- und Aktivkalorien.")
+                    add(de?n[2]:n[1],missing)
+                }
+            }
+            if(available)
+                add(t("Calorie breakdown","Kalorienaufteilung"),t("Total = active + resting. Calculations use matching records only; chart coverage may differ. No metabolic-rate estimates.","Gesamt = aktiv + Ruhe. Berechnungen nutzen nur passende Aufzeichnungen; die Datenabdeckung kann je Diagramm abweichen. Keine Schätzung aus dem Grundumsatz."))
+        }
+        function activity(row) { add(sport(row)+"   /   "+(row.stamp?row.title:t("Unknown date","Unbekanntes Datum")),summary(row),"open",row) }
         function issues(rows) {
             for(var k=0;k<rows.length;k++) add(message(rows[k].code),rows[k].file)
         }
@@ -83,14 +810,16 @@ MainView {
         if(page===0) {
             section(t("THIS WEEK","DIESE WOCHE"))
             add(distance(d.week[1]),d.week[0]+" "+tabs[1]+"   ·   "+clock(d.week[2]),"all",0,"hero")
+            add(t("Statistics","Statistik"),t("Weekly, monthly and yearly trends","Wochen-, Monats- und Jahresverlauf"),"statistics",currentDay)
             add(message(l.code),l.model||t("Device settings","Geräteeinstellungen"),"devices")
+            add(t("Health","Gesundheit"),scaleHealthDates().length+" "+t("days","Tage")+" · "+(d.snapshots||[]).length+" Snapshots","health")
             section(t("RECENT ACTIVITIES","LETZTE AKTIVITÄTEN"))
             for(i=0;i<Math.min(4,d.rows.length);i++) activity(d.rows[i])
             if(!d.rows.length) add(t("Your first activity","Deine erste Aktivität"),t("Connect a watch or copy FIT files to the inbox.","Uhr anschließen oder FIT-Dateien in den Eingang kopieren."),"devices")
             add(t("View all","Alle anzeigen")+"  ·  "+d.rows.length,"","all")
         } else if(page===1 && selected) {
-            add(t("Back to activities","Zurück zur Liste"),"","back")
-            add(sport(selected.sport),selected.title+"\n"+summary(selected),"","","hero")
+            add(fromCalendar?t("Back to calendar","Zurück zum Kalender"):t("Back to activities","Zurück zur Liste"),"",fromCalendar?"calendar":"back")
+            add(sport(selected),fitDate(selected.stamp)+"\n"+summary(selected),"","","hero")
             if(a.error) add(t("File changed or unavailable","Datei geändert oder nicht verfügbar"))
             if(a.loading) add(t("Reading…","Lese…"))
             metric(t("Elapsed","Gesamtzeit"),"elapsed_time","",clock)
@@ -116,26 +845,572 @@ MainView {
                     add("#"+(i+1),summary({metres:r.distance,seconds:r.timer_time,up:r.ascent})+(r.avg_heart_rate?"   "+r.avg_heart_rate+" bpm":""))
                 }
             }
+            add(t("FIT sport codes","FIT-Sportcodes"),(present(selected.sport)?selected.sport:"—")+" / "+(present(selected.sub_sport)?selected.sub_sport:"—")+(selected.sport_name?" · "+selected.sport_name:""))
+            if(selected.created)
+                add(t("FIT creation date","FIT-Erstellungsdatum"),fitDate(selected.created))
+            else
+                add(t("FIT creation date","FIT-Erstellungsdatum"),t("Not recorded in file","Nicht in Datei vorhanden"))
+            if(selected.recorded_stamp && selected.recorded_stamp!==selected.created)
+                add(t("Recording start","Aufzeichnungsbeginn"),fitDate(selected.recorded_stamp))
             add(t("Source file","Quelldatei"),selected.file)
+            var exported=info.export_last||{}
+            if(exported.id===selected.id) {
+                if(exported.code==="export-pending") add(t("Export requested…","Export angefordert…"))
+                else if(exported.code==="exported") add(t("Exported to Downloads","In Downloads exportiert"),exported.file)
+                else if(exported.code==="export-error") add(t("Export failed","Export fehlgeschlagen"))
+            }
+            add(t("Export FIT for Garmin Connect","FIT für Garmin Connect exportieren"),t("Copies private activity data to Downloads for manual upload.","Kopiert private Aktivitätsdaten für den manuellen Upload nach Downloads."),"export_fit",selected.id)
+            add(t("Open Garmin Connect","Garmin Connect öffnen"),t("Upload the exported FIT in the browser.","Exportierte FIT-Datei im Browser hochladen."),"garmin_web")
         } else if(page===1) {
-            add(t("Filter","Filter")+"   ·   "+(filterIndex?sport(sports[filterIndex]):t("All","Alle")),"","filter")
+            add(t("Statistics","Statistik"),t("Weekly, monthly and yearly trends","Wochen-, Monats- und Jahresverlauf"),"statistics",currentDay)
+            add(t("Filter","Filter")+"   ·   "+(filterName||t("All","Alle")),"","filter")
             add(busy?t("Scanning…","Lese…"):t("Scan inbox","Eingang durchsuchen"),"","scan")
             var n=0
-            for(i=0;i<d.rows.length;i++) if(!filterIndex || d.rows[i].sport===sports[filterIndex]) { activity(d.rows[i]); n++ }
+            for(i=0;i<d.rows.length;i++) if(!filterName || sport(d.rows[i])===filterName) { activity(d.rows[i]); n++ }
             if(!n) add(t("No matching activities","Keine passenden Aktivitäten"))
             if(d.issues.length) { section(t("SKIPPED FILES","ÜBERSPRUNGENE DATEIEN")); issues(d.issues) }
+        } else if(page===4) {
+            var snapshots=d.snapshots||[]
+            if(selected) {
+                add(fromCalendar?t("Back to calendar","Zurück zum Kalender"):t("Back to snapshots","Zurück zu Snapshots"),"",fromCalendar?"calendar":"snapshots")
+                add("Health Snapshot",fitDate(selected.stamp)+(present(selected.seconds)?"   ·   "+clock(selected.seconds):""),"","","hero")
+                if(a.loading) add(t("Reading…","Lese…"))
+                else if(a.error) add(t("Recording unavailable","Aufzeichnung nicht verfügbar"))
+                else {
+                    var metrics=a.metrics||[]
+                    for(i=0;i<metrics.length;i++) {
+                        var m=metrics[i]
+                        var body=metricValue(m)
+                        if(!(m.points||[]).length && m.key!=="rmssd" && m.key!=="sdrr")
+                            body+=(body?"\n":"")+t("Summary only · no timed samples","Nur Zusammenfassung · keine zeitlichen Messwerte")
+                        add((de?m.de:m.en)+" ("+healthUnit(m)+")",body,"",m,(m.points||[]).length?"chart":"")
+                    }
+                    if(!metrics.length) add(t("No supported readings in this FIT","Keine unterstützten Messwerte in dieser FIT-Datei"),t("The original file is retained locally.","Die Originaldatei bleibt lokal gespeichert."))
+                    add(t("About these readings","Über diese Messwerte"),t("Recorded watch measurements only. Missing samples are not estimated; not a medical assessment.","Nur Messwerte der Uhr. Fehlende Werte werden nicht geschätzt; keine medizinische Bewertung."))
+                    if(!metrics.length) add(t("FIT diagnostics","FIT-Diagnose"),t("File type ","Dateityp ")+a.file_type+" · "+t("Message IDs: ","Nachrichten-IDs: ")+(a.message_ids||[]).join(", "))
+                    if(selected.created)
+                        add(t("FIT creation date","FIT-Erstellungsdatum"),fitDate(selected.created))
+                    else
+                        add(t("FIT creation date","FIT-Erstellungsdatum"),t("Not recorded in file","Nicht in Datei vorhanden"))
+                    if(selected.recorded_stamp && selected.recorded_stamp!==selected.created)
+                        add(t("Recording start","Aufzeichnungsbeginn"),fitDate(selected.recorded_stamp))
+                    add(t("Source file","Quelldatei"),selected.file)
+                }
+            } else if(healthMode==="snapshots") {
+                add(t("Back to daily health","Zurück zu Tageswerten"),"","health")
+                add(t("Health Snapshots","Health Snapshots"),t("Stored on this phone · no cloud upload","Auf diesem Gerät gespeichert · kein Cloud-Upload"),"","","hero")
+                add(busy?t("Scanning…","Lese…"):t("Scan inbox","Eingang durchsuchen"),"","scan")
+                for(i=0;i<snapshots.length;i++) add(fitDate(snapshots[i].stamp),snapshotPreview(snapshots[i]),"open_health",snapshots[i])
+                if(!snapshots.length) add(t("No snapshots yet","Noch keine Health Snapshots"),t("Record a Health Snapshot on your watch, then sync via Bluetooth or USB mass storage.","Health Snapshot auf der Uhr aufzeichnen und per Bluetooth oder USB-Massenspeicher synchronisieren."),"devices")
+                if(d.issues.length) { section(t("SKIPPED FILES","ÜBERSPRUNGENE DATEIEN")); issues(d.issues) }
+            } else if(healthDay) {
+                var h=dayStats||{}
+                add(fromCalendar?t("Back to calendar","Zurück zum Kalender"):t("All health days","Alle Gesundheitstage"),"",fromCalendar?"calendar":"health")
+                add(dateText(healthDay),t("Daily health · on this phone","Tageswerte · auf diesem Gerät"),"","","hero")
+                add(t("Previous day","Vorheriger Tag"),dateText(shiftDay(healthDay,-1)),"open_daily",shiftDay(healthDay,-1))
+                if(healthDay<localDay()) add(t("Next day","Nächster Tag"),dateText(shiftDay(healthDay,1)),"open_daily",shiftDay(healthDay,1))
+                add(t("Enter / edit measurements","Messwerte erfassen / bearbeiten"),t("Blood pressure, pulse, weight","Blutdruck, Puls, Gewicht"),"manual_open",healthDay)
+                if(!h.loading && !h.error && h.date) pdfControls("day",healthDay)
+                if(h.loading) add(t("Reading…","Lese…"))
+                else if(h.error) add(t("Readings unavailable","Messwerte nicht verfügbar"))
+                else {
+                    var dailyMetrics=h.metrics||[], rest=h.resting||{}, hrv=h.hrv_status||{}, sleep=h.sleep||[], dailyTotals=h.totals||[]
+                    bpmSection(h.bpm)
+                    pulseSection(h.manual_pulse)
+                    scaleSection(h.scale)
+                    breathingSection(dailyMetrics)
+                    trainingSection(h.training||[])
+                    section(t("ACTIVITY TRACKING","AKTIVITÄTSTRACKING"))
+                    for(i=0;i<dailyTotals.length;i++) {
+                        var cm=periodMetric(dailyTotals[i])
+                        if(isCalorie(cm.key)) continue
+                        add(de?cm.de:cm.en,counterText(cm),"",cm,"chart")
+                    }
+                    var availableTotals=dailyTotals.map(function(m){return m.key})
+                    var counterNames=[["steps","Steps","Schritte"],["walking_distance","Distance walked","Gehstrecke"],["floors_climbed","Floors climbed (est.)","Etagen (geschätzt)"],["intensity_minutes","Intensity minutes","Intensitätsminuten"]]
+                    for(i=0;i<counterNames.length;i++) {
+                        var cn=counterNames[i]
+                        if(availableTotals.indexOf(cn[0])<0)
+                            add(de?cn[2]:cn[1],t("Not recorded in supported files","Nicht in unterstützten Dateien erfasst"))
+                    }
+                    if(dailyTotals.length) add(t("Daily tracking","Tagestracking"),t("Values accumulate over the day. Some days may be incomplete; floors are labelled as estimates.","Werte summieren sich im Tagesverlauf. Manche Tage sind unvollständig; Etagen sind als Schätzung gekennzeichnet."))
+                    calorieSection(dailyTotals)
+                    fitnessSection(h.fitness||[])
+                    section(t("HEALTH READINGS","GESUNDHEITSMESSWERTE"))
+                    if(present(rest.current)) add(t("Resting heart rate · this day","Ruheherzfrequenz · dieser Tag"),healthValue(rest.current)+" bpm")
+                    if(present(rest.recorded)) add(t("Recorded resting heart rate","Gespeicherte Ruheherzfrequenz"),healthValue(rest.recorded)+" bpm")
+                    for(i=0;i<dailyMetrics.length;i++) {
+                        var dm=dailyMetrics[i]
+                        if(isBreathing(dm.key)) continue
+                        add((de?dm.de:dm.en)+" ("+healthUnit(dm)+")",metricValue(dm),"",dm,"chart")
+                    }
+                    if(sleep.length || present(h.sleep_score)) section(t("SLEEP","SCHLAF"))
+                    for(i=0;i<sleep.length;i++) {
+                        var sl=sleep[i], lines=[]
+                        var span=Qt.formatDateTime(new Date(sl.start*1000),"dd.MM. HH:mm")+" – "+Qt.formatDateTime(new Date(sl.end*1000),"dd.MM. HH:mm")
+                        lines.push(span)
+                        lines.push((sl.explicit?t("Recorded interval","Aufzeichnungszeitraum"):t("Observed stages interval","Beobachteter Phasenzeitraum"))+": "+durationText(sl.end-sl.start))
+                        if(present(sl.score)) lines.push(t("Sleep score","Schlafscore")+": "+healthValue(sl.score)+"/100")
+                        var stageList=sl.stages||[]
+                        for(var j=0;j<stageList.length;j++) {
+                            var stage=stageList[j], v=(sl.durations||{})[String(stage.value)]
+                            if(present(v)) lines.push((de?stage.de:stage.en)+": "+durationText(v))
+                        }
+                        var drawn=(sl.segments||[]).length || Object.keys(sl.durations||{}).length
+                        add(t("Sleep recording","Schlafaufzeichnung"),lines.join("\n"),"",sl,drawn?"sleep":"")
+                    }
+                    if(!sleep.length && present(h.sleep_score)) add(t("Sleep score","Schlafscore"),healthValue(h.sleep_score)+"/100")
+                    if(Object.keys(hrv).length || h.hrv_trend) {
+                        section(t("HRV STATUS","HFV-STATUS"))
+                        var statusLabels=de?["Kein Status","Schlecht","Niedrig","Unausgeglichen","Ausgeglichen"]:["No status","Poor","Low","Unbalanced","Balanced"]
+                        if(present(hrv.status)) add(t("Watch-reported HRV status","HFV-Status der Uhr"),statusLabels[hrv.status]||String(hrv.status))
+                        if(present(hrv.last_night_average)) add(t("Last night · average","Letzte Nacht · Mittelwert"),healthValue(hrv.last_night_average)+" ms")
+                        if(present(hrv.last_night_high)) add(t("Last night · recorded high","Letzte Nacht · gespeicherter Höchstwert"),healthValue(hrv.last_night_high)+" ms")
+                        if(present(hrv.weekly_average)) add(t("Watch-reported 7-day average","7-Tage-Mittelwert der Uhr"),healthValue(hrv.weekly_average)+" ms")
+                        if(present(hrv.baseline_lower) && present(hrv.baseline_upper)) add(t("Watch baseline","Referenzbereich der Uhr"),healthValue(hrv.baseline_lower)+" – "+healthValue(hrv.baseline_upper)+" ms")
+                        if(h.hrv_trend) add(de?h.hrv_trend.de:h.hrv_trend.en,metricValue(h.hrv_trend),"",h.hrv_trend,"chart")
+                    }
+                    if(!(h.bpm||{}).count && !(h.manual_pulse||{}).count && !(h.scale||{}).count && !(h.training||[]).length && !(h.fitness||[]).length && !dailyTotals.length && !dailyMetrics.length && !sleep.length && !present(h.sleep_score) && !Object.keys(rest).length && !Object.keys(hrv).length && !h.hrv_trend)
+                        add(t("No supported readings for this day","Keine unterstützten Messwerte für diesen Tag"),t("Sync the watch to receive available monitoring files.","Uhr synchronisieren, um verfügbare Monitoring-Dateien zu erhalten."),"devices")
+                    add(t("About these readings","Über diese Messwerte"),t("Values are based on local watch, selected scale and blood pressure recordings and manual entries. Floors are estimated from ascent; calories may be calculated from matching components. Missing readings stay unavailable. No cloud upload.","Werte basieren auf lokalen Aufzeichnungen der Uhr, ausgewählten Waagen- und Blutdruckberichten sowie manuellen Einträgen. Etagen werden aus Aufstieg geschätzt; Kalorien können aus passenden Teilwerten berechnet werden. Fehlende Werte bleiben nicht verfügbar. Kein Cloud-Upload."))
+                }
+            } else {
+                var dates=scaleHealthDates()
+                add(t("Daily health","Tagesgesundheit"),t("Local history · no cloud upload","Lokaler Verlauf · kein Cloud-Upload"),"","","hero")
+                add(t("Statistics","Statistik"),t("Weekly, monthly and yearly trends","Wochen-, Monats- und Jahresverlauf"),"statistics",currentDay)
+                add(t("Today","Heute"),dateText(localDay()),"open_daily",localDay())
+                add(t("Manual measurements","Manuelle Messwerte"),t("Enter blood pressure, pulse and weight","Blutdruck, Puls und Gewicht erfassen"),"manual_open",localDay())
+                add(t("Blood pressure","Blutdruck"),t("Garmin Index BPM · local readings","Garmin Index BPM · lokale Messwerte"),"bpm")
+                add(t("Scale measurements","Waagenmesswerte"),t("Garmin Index / Index S2 · local file import","Garmin Index / Index S2 · lokaler Dateiimport"),"scale")
+                add("Health Snapshots",snapshots.length+" "+t("recordings","Aufzeichnungen"),"snapshots")
+                add(busy?t("Scanning…","Lese…"):t("Scan inbox","Eingang durchsuchen"),"","scan")
+                if(!dates.length) add(t("No daily health files yet","Noch keine Tagesgesundheitsdaten"),t("Sync your watch via Bluetooth or USB. Only data made available by the watch can be displayed.","Uhr per Bluetooth oder USB synchronisieren. Nur von der Uhr bereitgestellte Daten sind verfügbar."),"devices")
+                else {
+                    section(t("RECORDED DAYS","AUFGEZEICHNETE TAGE"))
+                    for(i=0;i<dates.length;i++) if(dates[i]!==localDay()) {
+                        var dayRecord=(d.calendar_days||{})[dates[i]]||{}
+                        var tags=[]
+                        if(dayRecord.scale) tags.push(dayRecord.scale+" "+t("scale measurements","Waagenmessungen"))
+                        if(dayRecord.manual_pulse) tags.push(dayRecord.manual_pulse+" "+t("pulse readings","Pulsmessungen"))
+                        if(dayRecord.bpm) tags.push(dayRecord.bpm+" "+t("blood pressure readings","Blutdruckmessungen"))
+                        add(dateText(dates[i]),tags.join(" · "),"open_daily",dates[i])
+                    }
+                }
+            }
+        } else if(page===5) {
+            var day=calendarDay, index=d.calendar_days||{}, records=index[day]||{}
+            add("","","",null,"calendar")
+            var nActivities=records.activities||0, nSnapshots=records.snapshots||0, nScale=records.scale||0, nBpm=records.bpm||0, nPulse=records.manual_pulse||0
+            add(dateText(day),nActivities+" "+t(nActivities===1?"activity":"activities",nActivities===1?"Aktivität":"Aktivitäten")+" · "+nSnapshots+" "+t("snapshots","Snapshots")+(nScale?" · "+nScale+" "+t("scale measurements","Waagenmessungen"):"")+(nBpm?" · "+nBpm+" "+t("BP readings","Blutdruckmessungen"):"")+(nPulse?" · "+nPulse+" "+t("pulse readings","Pulsmessungen"):""),"","","hero")
+            add(t("Statistics","Statistik"),t("Week, month or year of this date","Woche, Monat oder Jahr dieses Datums"),"statistics",day)
+            add(t("Enter / edit measurements","Messwerte erfassen / bearbeiten"),t("Blood pressure, pulse, weight","Blutdruck, Puls, Gewicht"),"manual_open",day)
+            if(records.wellness || nScale || nBpm || nPulse)
+                add(t("Daily health charts","Tagesgesundheit"),t("Open available measurements","Verfügbare Messwerte öffnen"),"open_daily",day)
+            else
+                add(t("Daily health charts","Tagesgesundheit"),t("No daily health file indexed for this day","Keine Tagesgesundheitsdatei für diesen Tag"),"open_daily",day)
+            if(nScale) add(t("Body measurements","Körpermesswerte"),nScale+" "+t("recorded scale measurements · latest values","aufgezeichnete Waagenmessungen · letzte Werte")+"\n"+scaleCalendarText(records.scale_values||{}),"open_daily",day)
+            if(nBpm) add(t("Blood pressure","Blutdruck"),nBpm+" "+t("recorded measurements · latest","aufgezeichnete Messungen · zuletzt")+"\n"+bpText(records.bpm_values||{}),"open_daily",day)
+            if(nPulse) {
+                var pv=records.manual_pulse_values||{}
+                add(t("Standalone pulse","Separater Puls"),nPulse+" "+t("recordings","Messungen")+" · "+(pv.latest_tied?t("Multiple latest readings","Mehrere letzte Messwerte"):scaleValue(pv.latest)+" bpm"),"open_daily",day)
+            }
+            if(nActivities) {
+                section(t("ACTIVITIES","AKTIVITÄTEN"))
+                for(i=0;i<d.rows.length;i++) if(d.rows[i].day===day) activity(d.rows[i])
+            }
+            if(nSnapshots) {
+                section(t("HEALTH SNAPSHOTS","HEALTH SNAPSHOTS"))
+                var daySnapshots=d.snapshots||[]
+                for(i=0;i<daySnapshots.length;i++) if(daySnapshots[i].day===day)
+                    add(fitDate(daySnapshots[i].stamp),snapshotPreview(daySnapshots[i]),"open_health",daySnapshots[i])
+            }
+            if(!nActivities && !nSnapshots && !records.wellness && !nScale && !nBpm && !nPulse)
+                add(t("No recordings for this date","Keine Aufzeichnungen für diesen Tag"))
+        } else if(page===6) {
+            var p=periodData||{}
+            add(t("Back","Zurück")+" · "+tabs[periodOrigin],"","statistics_back")
+            add("","","",null,"period_control")
+            if(p.loading || !p.activity) {
+                add(p.error?t("Statistics unavailable","Statistik nicht verfügbar"):t("Reading recordings…","Aufzeichnungen werden gelesen…"))
+            } else {
+                pdfControls(p.mode||periodMode,periodAnchor)
+                var aa=p.activity, hh=p.health||{}, charts=aa.charts||[], sports=aa.sports||[]
+                section(t("ACTIVITIES","AKTIVITÄTEN"))
+                var totals=[aa.count+" "+t(aa.count===1?"activity":"activities",aa.count===1?"Aktivität":"Aktivitäten"),
+                            aa.active_days+" "+t("active days","aktive Tage")]
+                if(aa.metres && present(aa.metres.total)) totals.push(distance(aa.metres.total))
+                if(aa.seconds && present(aa.seconds.total)) totals.push(clock(aa.seconds.total))
+                if(aa.up && present(aa.up.total)) totals.push("↑ "+heightText(aa.up.total))
+                add(t("Recorded totals","Erfasste Summen"),totals.join("   ·   "),"","","hero")
+                if(!aa.count) add(t("No recorded activities in this period","Keine aufgezeichneten Aktivitäten in diesem Zeitraum"))
+                else {
+                    add(t("Activity dates","Aktivitätsdaten"),t("FIT creation date, as shown in the Calendar. Totals include only available values.","FIT-Erstellungsdatum wie im Kalender. Summen enthalten nur verfügbare Werte."))
+                    for(i=0;i<charts.length;i++) {
+                        var pc=periodMetric(charts[i])
+                        add((de?pc.de:pc.en)+(pc.unit && pc.unit!=="count"?" ("+healthUnit(pc)+")":""),periodMetricText(pc,p.day_count),"",pc,"period_chart")
+                    }
+                    if(sports.length) {
+                        section(t("BY SPORT","NACH SPORT"))
+                        for(i=0;i<sports.length;i++) {
+                            var sp=sports[i], spBody=sp.count+" "+t(sp.count===1?"activity":"activities",sp.count===1?"Aktivität":"Aktivitäten")
+                            if(sp.timed) spBody+=" · "+clock(sp.seconds)
+                            if(sp.timed<sp.count) spBody+=" · "+sp.timed+"/"+sp.count+" "+t("timed","mit Zeit")
+                            add(de?sp.de:sp.en,spBody,"",{count:sp.count,total:aa.count},"progress")
+                        }
+                    }
+                }
+                bpmSection(p.bpm,p.day_count,p.mode==="year")
+                pulseSection(p.manual_pulse,p.day_count,p.mode==="year")
+                scaleSection(p.scale,p.day_count,p.mode==="year")
+                section(t("DAILY HEALTH","TAGESGESUNDHEIT"))
+                var healthCharts=hh.charts||[]
+                add((hh.days||0)+"/"+p.day_count+" "+t("days with watch readings","Tage mit Messwerten der Uhr"),
+                    p.mode==="year"?t("Monthly sums for activity tracking; monthly means for sampled health values. Annual averages weight each recorded day equally; blank months have no available readings.","Monatssummen für Aktivitätstracking; Monatsmittel für Gesundheitsmesswerte. Jahresmittel gewichten jeden erfassten Tag gleich; leere Monate enthalten keine verfügbaren Messwerte."):t("Daily activity-tracking totals; sample means and ranges for health readings. Period averages weight recorded days equally. Gaps mean no available reading.","Tagessummen für Aktivitätstracking; Tagesmittel und Spannweiten für Gesundheitsmesswerte. Zeitraum-Mittelwerte gewichten erfasste Tage gleich. Lücken bedeuten fehlende Messwerte."),"","","hero")
+                if(!healthCharts.length) add(((p.scale||{}).count || (p.bpm||{}).count || (p.manual_pulse||{}).count)?t("No watch health readings for this period","Keine Gesundheitsmesswerte der Uhr im Zeitraum"):t("No supported health readings for this period","Keine unterstützten Gesundheitsmesswerte für diesen Zeitraum"))
+                breathingSection(healthCharts,p.day_count)
+                trainingSection(healthCharts,p.day_count)
+                for(i=0;i<healthCharts.length;i++) {
+                    var hc=periodMetric(healthCharts[i])
+                    if(isCalorie(hc.key) || hc.fitness_trend || hc.training_trend || isBreathing(hc.key)) continue
+                    add((de?hc.de:hc.en)+(hc.unit?" ("+(hc.unit==="days"?t("days","Tage"):healthUnit(hc))+")":""),periodMetricText(hc,p.day_count),"",hc,"period_chart")
+                }
+                var trackedKeys=healthCharts.map(function(m){return m.key})
+                var trackedNames=[["steps","Steps","Schritte"],["walking_distance","Distance walked","Gehstrecke"],["floors_climbed","Floors climbed (est.)","Etagen (geschätzt)"],["intensity_minutes","Intensity minutes","Intensitätsminuten"]]
+                for(i=0;i<trackedNames.length;i++) {
+                    var tn=trackedNames[i]
+                    if(trackedKeys.indexOf(tn[0])<0)
+                        add(de?tn[2]:tn[1],t("No supported readings in this period","Keine unterstützten Messwerte in diesem Zeitraum"))
+                }
+                calorieSection(healthCharts,p.day_count)
+                fitnessSection(healthCharts,p.day_count)
+                if(healthCharts.some(function(m){return m.health_total}))
+                    add(t("Activity-tracking totals","Aktivitätstracking-Summen"),t("Based on recorded monitoring values; floors are estimated from daily ascent. Missing days are blank; recorded days may be incomplete.","Basiert auf erfassten Monitoring-Werten; Etagen werden aus Tagesaufstieg geschätzt. Fehlende Tage bleiben leer; erfasste Tage können unvollständig sein."))
+                if(healthCharts.length) add(t("Chart guide","Diagrammhinweis"),p.mode==="year"?t("Months 01–12. Bars: monthly totals; sampled health line: monthly mean; fitness/load/recovery: last recorded value in month; readiness: monthly mean of latest daily scores; whiskers: range of daily values within that month. Stacked status bars count recorded days in each category.","Monate 01–12. Balken: Monatssummen; Messwertlinie: Monatsmittel; Fitness/Belastung/Erholung: letzter Monatswert; Trainingsbereitschaft: Monatsmittel der letzten Tageswerte; Striche: Spanne der Tageswerte im Monat. Gestapelte Statusbalken zählen erfasste Tage je Kategorie."):t("Bars: daily totals; line: daily value; vertical whiskers: recorded daily min/max. Status dots or coloured tiles show recorded categories.","Balken: Tagessummen; Linie: Tageswert; vertikale Striche: erfasstes Tagesminimum/-maximum. Statuspunkte oder farbige Felder zeigen erfasste Kategorien."))
+            }
+        } else if(page===7) {
+            if(scaleSelection) {
+                add(t("Back to scale files","Zurück zu Waagendateien"),"","scale")
+                add(scaleSelection.file,scaleSelection.profile==="csv"?t("Single exported account","Exportiertes Einzelkonto"):scaleSelection.profile.indexOf("unknown-")===0?t("Unassigned reading","Nicht zugeordnete Messung"):t("Profile in this FIT file","Profil in dieser FIT-Datei")+" "+scaleSelection.profile,"","","hero")
+                if(scaleSelection.id)
+                    add(scaleSelection.included?t("Remove from my health history","Aus meinem Gesundheitsverlauf entfernen"):t("Include in my health history","In meinen Gesundheitsverlauf aufnehmen"),
+                        scaleSelection.included?t("This report is included in Daily Health, Calendar and Statistics.","Dieser Bericht ist in Tagesgesundheit, Kalender und Statistik enthalten."):t("Only select reports and profiles that contain your own measurements. Selected sources are combined.","Nur Berichte und Profile mit eigenen Messwerten auswählen. Ausgewählte Quellen werden zusammengeführt."),"scale_include",scaleSelection)
+                for(i=0;i<3;i++) {
+                    var n=[7,30,365][i]
+                    add((n===scaleDays?"✓  ":"")+n+" "+t("days","Tage"),t("Ending on the last recorded date","Bis zum letzten Aufzeichnungstag"),"scale_days",n)
+                }
+                var sr=scaleResult||{}
+                if(sr.loading) add(t("Reading…","Lese…"))
+                else if(sr.error || !sr.start) add(t("File changed or unavailable","Datei geändert oder nicht verfügbar"))
+                else {
+                    add(dateText(sr.start)+" – "+dateText(sr.end),sr.count+" "+t("recordings · metric units","Messungen · metrische Einheiten"),"","","hero")
+                    for(i=0;i<(sr.metrics||[]).length;i++) {
+                        var sm=sr.metrics[i], sv=sm.measured
+                        add((de?sm.de:sm.en)+" ("+sm.unit+")",t("Latest","Letzter Wert")+" "+scaleValue(sv.latest)+" "+sm.unit+" · "+sv.date.replace("T"," ")+"\n"+sv.count+" "+t("recordings","Messungen"),"",sm,"chart")
+                    }
+                    add(t("Recorded measurements only","Nur aufgezeichnete Messwerte"),t("Files and FIT profiles remain separate; no inferred body composition, ratings or recommendations.","Dateien und FIT-Profile bleiben getrennt; keine berechnete Körperzusammensetzung, Bewertung oder Empfehlung."))
+                }
+            } else {
+                add(t("Back to devices","Zurück zu Geräten"),"","devices")
+                add(t("Scale measurements","Waagenmesswerte"),"Garmin Index / Index S2","","","hero")
+                add(t("Manual measurements","Manuelle Messwerte"),t("Enter weight","Gewicht erfassen"),"manual_open",localDay())
+                add(t("Direct Wi-Fi sync unavailable","Direkter WLAN-Sync nicht verfügbar"),t("The scale sends Wi-Fi measurements to Garmin Connect. No verified local protocol is available; openExpress does not connect to Garmin servers.","Die Waage sendet WLAN-Messwerte an Garmin Connect. Kein verifiziertes lokales Protokoll; openExpress verbindet sich nicht mit Garmin-Servern."))
+                add(t("Import existing files","Vorhandene Dateien importieren"),t("Copy an English Garmin Connect Weight CSV (explicit kg/lb units) or a weight FIT file to the private Scale folder. No upload by this app.","Englische Garmin-Connect-Gewichts-CSV (mit kg/lb) oder Gewichts-FIT-Datei in den privaten Ordner Scale kopieren. Kein Upload durch diese App.")+"\n~/.local/share/openexpress.private/inbox/Scale/")
+                add(t("Refresh scale files","Waagendateien aktualisieren"),"","scale")
+                if(scaleSources.loading) add(t("Reading…","Lese…"))
+                else {
+                    var sources=scaleSources.sources||[], si=scaleSources.issues||[]
+                    if(sources.length) add(t("My health history","Mein Gesundheitsverlauf"),(scaleSources.included||0)+" "+t("included sources · open a report to include or remove it","einbezogene Quellen · Bericht öffnen, um ihn aufzunehmen oder zu entfernen"))
+                    if(scaleSources.missing) add(t("Selected reports unavailable","Ausgewählte Berichte fehlen"),scaleSources.missing+" "+t("missing or changed · reselect replacements","fehlend oder geändert · Ersatz erneut auswählen"))
+                    if(scaleSources.included || scaleSources.missing) add(t("Clear included sources","Einbezogene Quellen zurücksetzen"),t("Removes selections, not files.","Entfernt nur die Auswahl, keine Dateien."),"scale_clear")
+                    for(i=0;i<sources.length;i++) {
+                        var source=sources[i]
+                        var profile=source.profile==="csv"?t("CSV report","CSV-Bericht"):source.profile.indexOf("unknown-")===0?t("Unassigned FIT reading","Nicht zugeordnete FIT-Messung"):t("FIT file profile","FIT-Dateiprofil")+" "+source.profile
+                        add(source.file,(source.included?t("Included · ","Einbezogen · "):"")+profile+" · "+source.count+" "+t("measurements","Messungen")+" · "+source.latest.replace("T"," "),"scale_file",source)
+                    }
+                    if(!sources.length) add(t("No scale reports yet","Noch keine Waagenberichte"))
+                    for(i=0;i<si.length;i++) {
+                        var issue=si[i]
+                        add(issue.code==="skipped"?t("Rows skipped","Zeilen übersprungen")+" ("+issue.count+")":issue.code==="limit"?t("File or profile limit reached","Datei- oder Profillimit erreicht"):t("Unsupported or unreadable scale file","Nicht unterstützte oder unlesbare Waagendatei"),issue.file)
+                    }
+                }
+            }
+        } else if(page===8) {
+            if(scaleSelection) {
+                add(t("Back to blood pressure files","Zurück zu Blutdruckdateien"),"","bpm")
+                add(scaleSelection.file,scaleSelection.profile==="csv"?t("Single exported account","Exportiertes Einzelkonto"):scaleSelection.profile.indexOf("unknown-")===0?t("Unassigned reading","Nicht zugeordnete Messung"):t("Profile in this FIT file","Profil in dieser FIT-Datei")+" "+scaleSelection.profile,"","","hero")
+                if(scaleSelection.id)
+                    add(scaleSelection.included?t("Remove from my health history","Aus meinem Gesundheitsverlauf entfernen"):t("Include in my health history","In meinen Gesundheitsverlauf aufnehmen"),
+                        scaleSelection.included?t("This report is included in Daily Health, Calendar and Statistics.","Dieser Bericht ist in Tagesgesundheit, Kalender und Statistik enthalten."):t("Only select reports and profiles that contain your own measurements.","Nur Berichte und Profile mit eigenen Messwerten auswählen."),"bpm_include",scaleSelection)
+                for(i=0;i<3;i++) {
+                    var bpDays=[7,30,365][i]
+                    add((bpDays===scaleDays?"✓  ":"")+bpDays+" "+t("days","Tage"),t("Ending on the last recorded date","Bis zum letzten Aufzeichnungstag"),"scale_days",bpDays)
+                }
+                var bpResult=scaleResult||{}
+                if(bpResult.loading) add(t("Reading…","Lese…"))
+                else if(bpResult.error || !bpResult.start) add(t("File changed or unavailable","Datei geändert oder nicht verfügbar"))
+                else {
+                    add(dateText(bpResult.start)+" – "+dateText(bpResult.end),"","","","hero")
+                    bpmSection(bpResult,scaleDays,false,true)
+                }
+            } else {
+                add(t("Back to devices","Zurück zu Geräten"),"","devices")
+                add("Garmin Index BPM",t("Local blood pressure history","Lokaler Blutdruckverlauf"),"","","hero")
+                add(t("Manual measurements","Manuelle Messwerte"),t("Enter blood pressure or pulse","Blutdruck oder Puls erfassen"),"manual_open",localDay())
+                add(t("Bluetooth · experimental","Bluetooth · experimentell"),t("If the paired monitor exposes compatible Garmin file transfer, use Bluetooth sync under Devices. Physical hardware support is unverified. No direct Wi-Fi synchronization.","Bei kompatibler Garmin-Dateiübertragung des gekoppelten Messgeräts Bluetooth-Sync unter Geräte verwenden. Hardware nicht verifiziert. Kein direkter WLAN-Sync."),"devices")
+                add(t("Import existing files","Vorhandene Dateien importieren"),t("Copy an English Garmin Connect Blood Pressure CSV or a blood pressure FIT file into the private folder. No cloud upload by this app.","Englische Garmin-Connect-Blutdruck-CSV oder Blutdruck-FIT-Datei in den privaten Ordner kopieren. Kein Cloud-Upload durch diese App.")+"\n~/.local/share/openexpress.private/inbox/BloodPressure/")
+                add(t("Refresh blood pressure files","Blutdruckdateien aktualisieren"),"","bpm")
+                if(scaleSources.loading) add(t("Reading…","Lese…"))
+                else {
+                    var bpSources=scaleSources.sources||[], bpIssues=scaleSources.issues||[]
+                    if(bpSources.length) add(t("My health history","Mein Gesundheitsverlauf"),(scaleSources.included||0)+" "+t("included sources · open a report to include or remove it","einbezogene Quellen · Bericht öffnen, um ihn aufzunehmen oder zu entfernen"))
+                    if(scaleSources.missing) add(t("Selected reports unavailable","Ausgewählte Berichte fehlen"),scaleSources.missing+" "+t("missing or changed · reselect replacements","fehlend oder geändert · Ersatz erneut auswählen"))
+                    if(scaleSources.included || scaleSources.missing) add(t("Clear included sources","Einbezogene Quellen zurücksetzen"),t("Removes selections, not files.","Entfernt nur die Auswahl, keine Dateien."),"bpm_clear")
+                    for(i=0;i<bpSources.length;i++) {
+                        var bpSource=bpSources[i]
+                        var bpProfile=bpSource.profile==="csv"?t("CSV report","CSV-Bericht"):bpSource.profile.indexOf("unknown-")===0?t("Unassigned FIT reading","Nicht zugeordnete FIT-Messung"):t("FIT file profile","FIT-Dateiprofil")+" "+bpSource.profile
+                        add(bpSource.file,(bpSource.included?t("Included · ","Einbezogen · "):"")+bpProfile+" · "+bpSource.count+" "+t("measurements","Messungen")+" · "+bpSource.latest.replace("T"," "),"scale_file",bpSource)
+                    }
+                    if(!bpSources.length) add(t("No blood pressure reports yet","Noch keine Blutdruckberichte"))
+                    for(i=0;i<bpIssues.length;i++){
+                        var bpIssue=bpIssues[i]
+                        add(bpIssue.code==="skipped"?t("Rows skipped","Zeilen übersprungen")+" ("+bpIssue.count+")":bpIssue.code==="limit"?t("File or profile limit reached","Datei- oder Profillimit erreicht"):t("Unsupported or unreadable report","Nicht unterstützter oder unlesbarer Bericht"),bpIssue.file)
+                    }
+                }
+            }
+        } else if(page===9) {
+            if(!manualDraft) {
+                add(t("Back to health","Zurück zu Gesundheit"),"","health")
+                add(dateText(manualDay),t("Manual measurements · private","Manuelle Messwerte · privat"),"","","hero")
+                add(t("Previous day","Vorheriger Tag"),dateText(shiftDay(manualDay,-1)),"manual_open",shiftDay(manualDay,-1))
+                if(manualDay<localDay()) add(t("Next day","Nächster Tag"),dateText(shiftDay(manualDay,1)),"manual_open",shiftDay(manualDay,1))
+                add(t("Enter blood pressure","Blutdruck erfassen"),t("Systolic, diastolic, optional pulse","Systolisch, diastolisch, optional Puls"),"manual_new","bpm")
+                add(t("Enter pulse","Puls erfassen"),t("Standalone measurement · bpm","Separate Messung · bpm"),"manual_new","pulse")
+                add(t("Enter weight","Gewicht erfassen"),"kg","manual_new","scale")
+                add(t("Daily health charts","Tagesgesundheit"),dateText(manualDay),"open_daily",manualDay)
+                section(t("SAVED ENTRIES","GESPEICHERTE EINTRÄGE"))
+                var md=manualData||{}, entries=md.entries||[], listedDays=md.days||[]
+                if(md.loading) add(t("Reading…","Lese…"))
+                else if(md.error) add(t("Measurements unavailable","Messwerte nicht verfügbar"))
+                else {
+                    if(!entries.length) add(t("No manual entries for this date","Keine manuellen Messwerte an diesem Datum"))
+                    for(i=0;i<entries.length;i++) {
+                        var e=entries[i], v=e.values||{}
+                        var body=e.kind==="bpm"?bpText(v):e.kind==="scale"?String(v.weight)+" kg":String(v.pulse)+" bpm"
+                        add(e.time+" · "+manualLabel(e.kind),body+" · "+t("Tap to edit","Zum Bearbeiten antippen"),"manual_edit",e)
+                    }
+                    if(listedDays.length) section(t("OTHER RECORDED DATES","WEITERE MESSTAGE"))
+                    for(i=0;i<listedDays.length;i++) if(listedDays[i].day!==manualDay)
+                        add(dateText(listedDays[i].day),listedDays[i].count+" "+t("entries","Einträge"),"manual_open",listedDays[i].day)
+                }
+            }
         } else if(page===2) {
+            section(t("HANDHELD GPS · GPX","HAND-GPS · GPX"))
+            var gp=info.gpx||{}, gpBusy=gpxRequesting || gp.code==="queued" || gp.code==="running"
+            var gpReady=gp.online && l.id && l.transport==="mass" && l.code!=="reading" && l.code!=="importing" && !gpBusy
+            add(gp.model||"Garmin GPSMAP 66i",t("USB · tracks, routes and waypoints","USB · Tracks, Routen und Wegpunkte"),"","","hero")
+            if(!gp.online) add(t("GPX helper offline","GPX-Dienst offline"),t("Install the complete release ZIP.","Vollständiges Release-ZIP installieren."))
+            else {
+                if(gpReady) add(t("Copy GPX files from Garmin","GPX-Dateien von Garmin kopieren"),t("Saves files to Downloads/openExpress-UT/GPX/FromDevice","Speichert Dateien in Downloads/openExpress-UT/GPX/FromDevice"),"gpx_pull",l.id)
+                else if(!gpBusy) add(t("Connect Garmin via USB OTG","Garmin per USB-OTG verbinden"),t("Mass storage mode required for GPX transfer.","Für GPX ist Massenspeichermodus erforderlich."))
+                if(gp.code) {
+                    var gpt=gp.code==="error"?gpxMessage(gp.error):gpxMessage(gp.code)
+                    if(gp.code==="done" || gp.code==="running") gpt+=" · "+(gp.added||0)+" "+t("copied","kopiert")+" · "+(gp.skipped||0)+" "+t("known","bekannt")+" · "+(gp.failed||0)+" "+t("rejected","abgelehnt")
+                    if(gp.file) gpt+=" · "+gp.file
+                    add(gpt)
+                }
+                add(t("Send GPX to GPSMAP 66i","GPX an GPSMAP 66i senden"),t("Place GPX files in Downloads/openExpress-UT/GPX/ToDevice. A writable mount is required; see GPX.md.","GPX-Dateien in Downloads/openExpress-UT/GPX/ToDevice ablegen. Schreibbarer Speicher erforderlich; siehe GPX.md."))
+                if(gp.folder_error) add(t("Downloads folder unavailable","Download-Ordner nicht verfügbar"))
+                var outgoing=gp.files||[]
+                if(!outgoing.length) add(t("No staged GPX files","Keine bereitgestellten GPX-Dateien"))
+                for(i=0;i<outgoing.length;i++) {
+                    var gf=outgoing[i], key=l.id+":"+l.bus+":"+l.addr+":"+gf.token
+                    var confirm=gpxConfirm===key
+                    add(gf.name,confirm?t("Tap again to confirm upload to Garmin","Erneut antippen, um Upload auf Garmin zu bestätigen"):Math.ceil(gf.size/1024)+" KiB · "+t("Tap to send","Zum Senden antippen"),gpReady?(confirm?"gpx_send":"gpx_select"):"",{token:gf.token,key:key,device:l.id})
+                }
+            }
+            section(t("GPSMAP BLUETOOTH · EXPERIMENTAL","GPSMAP BLUETOOTH · EXPERIMENTELL"))
+            var gb=info.gpx_ble||{}, gbActive=gpxBleRequesting || gb.code==="queued" || gb.code==="running"
+            var gbDevices=(bluetooth.devices||[]).filter(function(x){return x.gps})
+            var gbReady=gb.online && !gbActive && ["connecting","reading","importing","gpx-running"].indexOf(bluetooth.code)<0
+            if(!gb.online) add(t("Bluetooth GPX helper offline","Bluetooth-GPX-Dienst offline"),t("Install the complete release ZIP.","Vollständiges Release-ZIP installieren."))
+            else {
+                if(gbReady) add(t("Discover and pair GPSMAP","GPSMAP suchen und koppeln"),t("Enable pairing mode on the handheld. Select the live Bluetooth identity when it appears.","Kopplungsmodus am Handgerät aktivieren. Erkannte Bluetooth-Identität auswählen."),"gpx_ble_discover","")
+                if(gbReady) add(t("Discover and import recorded tracks","GPSMAP suchen und Tracks importieren"),t("Select one identity; wait for its live link or pair it, then import FIT activities as GPX in the same session.","Eine Identität wählen; auf Verbindung warten oder koppeln, dann FIT-Aktivitäten in derselben Sitzung als GPX importieren."),"gpx_ble_discover_tracks","")
+                if(gb.mode==="discover" || gb.mode==="discover-tracks") {
+                    var liveImport=gb.mode==="discover-tracks"
+                    var scanning=gb.online && gb.code==="running" && gb.stage==="discovering-gpsmap"
+                    if(scanning) add(gb.target_wait?t("Waiting for selected GPSMAP…","Warte auf ausgewählten GPSMAP…"):t("Searching for GPSMAP identities…","Suche nach GPSMAP-Identitäten…"),(gb.seconds_remaining!==undefined?gb.seconds_remaining+" s · ":"")+(gb.target_wait?(gb.target_name||"GPSMAP")+" · "+(gb.target_identity||"")+"\n"+t("Waiting for this exact identity to advertise or connect.","Warte auf Suchmeldung oder Verbindung genau dieser Identität."):(liveImport?t("Select one identity to import when connected. Unpaired identities require pairing confirmation.","Eine Identität für Import bei Verbindung auswählen. Ungekoppelte Identitäten erfordern Kopplungsbestätigung."):t("Tap Pair on the desired identity. Confirm any PIN in the system dialog.","Gewünschte Identität koppeln. PIN ggf. im Systemdialog bestätigen."))))
+                    var discovered=gb.discovered||[]
+                    for(var di=0;di<discovered.length;di++) {
+                        var candidate=discovered[di], canPair=scanning && !gpxBleRequesting && !gb.target_wait && !candidate.blocked && ((liveImport && candidate.paired) || (candidate.fresh && !candidate.paired))
+                        var identityLabel=candidate.name+(candidate.identity_suffix?" · "+candidate.identity_suffix:"")
+                        var desc=(candidate.connected?t("Connected","Verbunden"):(candidate.paired?t("Paired","Gekoppelt"):t("Not paired","Nicht gekoppelt")))+" · "+(candidate.address_type||"")
+                        if(scanning) desc+=" · "+(candidate.fresh?t("Recently seen","Kürzlich erkannt"):t("Waiting for a fresh discovery update","Warte auf aktuelle Suchmeldung"))
+                        if(present(candidate.rssi)) desc+=" · "+candidate.rssi+" dBm"
+                        if(candidate.gfdi) desc+=" · "+t("Garmin BLE service seen","Garmin-BLE-Dienst erkannt")
+                        if(candidate.blocked) desc+=" · "+t("Blocked by system","Vom System blockiert")
+                        add((canPair?(liveImport?(candidate.paired?t("Import from ","Import von "):t("Pair and import from ","Koppeln und Import von ")):t("Pair ","Koppeln: ")):"")+identityLabel,desc,canPair?"gpx_ble_pair":"",{job:gb.id,device:candidate.id})
+                    }
+                    if(scanning && !gpxBleRequesting) add(t("Finish discovery","Suche beenden"),"","gpx_ble_pair",{job:gb.id,device:"finish"})
+                    if(scanning && gb.selection_error) add(gpxBleMessage(gb.selection_error))
+                }
+                if(!gbDevices.length && gb.mode!=="discover" && gb.mode!=="discover-tracks") add(t("No paired GPSMAP identities","Keine gekoppelten GPSMAP-Identitäten"),t("Discover and pair from openExpress first.","Zuerst in openExpress suchen und koppeln."))
+            }
+            for(i=0;i<gbDevices.length;i++) {
+                var gps=gbDevices[i]
+                add(gps.name+(gps.identity_suffix?" · "+gps.identity_suffix:""),(gps.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"))+" · "+(gps.ftp?t("FTP advertised","FTP gemeldet"):t("FTP not advertised","FTP nicht gemeldet"))+" · "+(gps.gfdi?t("Garmin BLE service seen","Garmin-BLE-Dienst erkannt"):t("Garmin BLE service unconfirmed","Garmin-BLE-Dienst unbestätigt")))
+                if(gbReady) {
+                    add(t("Import original GPX over Bluetooth","Original-GPX per Bluetooth importieren"),t("Only if the device exposes standard FTP file transfer.","Nur bei Standard-FTP-Dateiübertragung des Geräts."),"gpx_ble_files",gps.id)
+                    add(t("Import recorded tracks as GPX","Aufgezeichnete Tracks als GPX importieren"),t("Starts Garmin sync and converts compatible recorded FIT activities to GPX; may answer a clock request. Not original GPX.","Startet Garmin-Sync und konvertiert kompatible FIT-Aktivitäten zu GPX; kann Uhrzeitanfragen beantworten. Keine Original-GPX."),"gpx_ble_tracks",gps.id)
+                    add(t("Check Bluetooth capabilities","Bluetooth-Funktionen prüfen"),t("Inspect the advertised services; no files downloaded.","Gemeldete Dienste prüfen; keine Dateien herunterladen."),"gpx_ble_probe",gps.id)
+                    add(t("Connect GPSMAP (keep connected)","GPSMAP verbinden (Verbindung halten)"),t("Scan for the GPSMAP and verify the link; leave it connected on success.","GPSMAP suchen und Verbindung prüfen; bei Erfolg verbunden lassen."),"gpx_ble_link",gps.id)
+                    add(t("Start Garmin sync and inspect files","Garmin-Sync starten und Dateien prüfen"),t("Active companion setup and catalog only; answers a requested clock sync. No user files transferred.","Aktive Begleit-App-Einrichtung und Dateikatalog; beantwortet Uhrzeitanfrage. Keine Benutzerdateien übertragen."),"gpx_ble_active",gps.id)
+                    add(t("Observe companion connection (60 s)","Begleit-App-Verbindung beobachten (60 s)"),t("Keep the Garmin session open; observe whether the pairing screen closes. No file downloads.","Garmin-Verbindung offen halten; prüfen, ob der Kopplungsbildschirm schließt. Kein Dateidownload."),"gpx_ble_observe",gps.id)
+                    add(t("Inspect available Garmin files","Verfügbare Garmin-Dateien prüfen"),t("Read only the file catalog and report types and counts.","Nur Dateikatalog lesen und Typen sowie Anzahl anzeigen."),"gpx_ble_catalog",gps.id)
+                    add(t("Test Multi-Link handshake (RX)","Multi-Link-Handshake testen (RX)"),t("Recommended first for GPSMAP. No files downloaded.","Für GPSMAP zuerst empfohlen. Kein Dateidownload."),"gpx_ble_handshake_rx",gps.id)
+                    add(t("Test Multi-Link handshake (TX)","Multi-Link-Handshake testen (TX)"),t("Alternative registration channel. No files downloaded.","Alternativer Registrierungskanal. Kein Dateidownload."),"gpx_ble_handshake_tx",gps.id)
+                    add(t("Test legacy GFDI handshake","Älteren GFDI-Handshake testen"),t("Test the separate legacy Garmin service. No files downloaded.","Separaten älteren Garmin-Dienst testen. Kein Dateidownload."),"gpx_ble_handshake_legacy",gps.id)
+                }
+            }
+            if(gb.code) {
+                if(gb.code==="error") add(gpxBleMessage(gb.error),t("USB GPX remains available.","USB-GPX bleibt verfügbar."))
+                else if(gb.mode==="discover" || gb.mode==="discover-tracks") {
+                    if(gb.stage==="pairing-gpsmap") add(t("Pairing GPSMAP…","GPSMAP wird gekoppelt…"),(gb.pair_name||"")+" · "+(gb.pair_identity||"")+"\n"+t("Confirm the matching passkey in the system Bluetooth prompt, if requested.","Passenden PIN ggf. im Bluetooth-Systemdialog bestätigen."))
+                    else if(gb.mode==="discover-tracks" && (gb.stage==="live-import-complete" || (gb.stage!=="discovering-gpsmap" && gb.stage!=="pair-refresh" && gb.stage!=="discovery-complete" && gb.stage!=="pair-complete"))) {
+                        add(gb.code==="done"?t("Bluetooth track import complete","Bluetooth-Trackimport beendet"):t("Preparing or importing GPSMAP tracks…","GPSMAP-Trackimport läuft…"),(gb.added||0)+" "+t("copied","kopiert")+" · "+(gb.skipped||0)+" "+t("known","bekannt")+" · "+(gb.failed||0)+" "+t("rejected","abgelehnt")+(gb.no_gps?" · "+gb.no_gps+" "+t("without GPS","ohne GPS"):"")+"\nDownloads/openExpress-UT/GPX/FromDevice")
+                    }
+                    else if(gb.stage==="pair-complete") add(t("Bluetooth pairing completed","Bluetooth-Kopplung abgeschlossen"),t("Scan again to pair another identity, or select a paired GPSMAP for sync.","Für weitere Identität erneut suchen oder gekoppelten GPSMAP für Sync auswählen."))
+                    else if(gb.stage==="pair-refresh") add(t("Pair request completed; refresh identities","Kopplungsanfrage beendet; Identitäten aktualisieren"),t("BlueZ changed the device object. Check the paired list.","BlueZ hat das Geräteobjekt geändert. Gekoppelte Liste prüfen."))
+                    else if(gb.code==="done") add(t("Discovery complete","Suche abgeschlossen"),t("Start another scan to pair an identity.","Zum Koppeln einer Identität neue Suche starten."))
+                }
+                else if(gb.mode==="link-connect") {
+                    add(gb.code==="done"?t("GPSMAP Bluetooth link ready","GPSMAP-Bluetooth-Verbindung bereit"):t("Connecting GPSMAP…","GPSMAP wird verbunden…"),
+                        gb.code==="done"?t("Connection left open. Start Garmin sync next.","Verbindung bleibt offen. Anschließend Garmin-Sync starten."):t("Checking BLE discovery, connection and services.","Prüfe BLE-Suche, Verbindung und Dienste."))
+                }
+                else if(gb.mode==="probe" && gb.code!=="done") add(t("Checking Bluetooth capabilities…","Bluetooth-Funktionen werden geprüft…"),t("No files downloaded.","Kein Dateidownload."))
+                else if(gb.mode==="probe" && gb.code==="done") {
+                    add(t("Bluetooth capabilities","Bluetooth-Funktionen"),(gb.ftp?t("FTP advertised","FTP gemeldet"):t("No FTP profile","Kein FTP-Profil"))+" · "+(gb.gfdi?t("Garmin BLE service seen","Garmin-BLE-Dienst erkannt"):t("No known Garmin BLE service","Kein bekannter Garmin-BLE-Dienst")))
+                    var uuids=gb.uuids||[]
+                    for(var ui=0;ui<uuids.length;ui++) add(uuids[ui])
+                    var chars=gb.characteristics||[]
+                    for(var ci=0;ci<chars.length;ci++) add(chars[ci].uuid,(chars[ci].flags||[]).join(" · ")+"\n"+chars[ci].service)
+                } else if(gb.mode==="observe-companion") {
+                    add(gb.code==="done"?t("Companion observation complete","Verbindungsbeobachtung abgeschlossen"):t("Observing companion connection…","Begleit-App-Verbindung wird beobachtet…"),
+                        (gb.seconds_remaining!==undefined && gb.code!=="done"?gb.seconds_remaining+" s · ":"")+t("No files downloaded","Keine Dateien heruntergeladen"))
+                } else if(gb.mode==="catalog" || gb.mode==="active-catalog") {
+                    add(gb.code==="done"?t("Garmin file catalog inspected","Garmin-Dateikatalog geprüft"):t("Inspecting file catalog…","Dateikatalog wird geprüft…"),
+                        gb.catalog_entries!==undefined?(gb.catalog_entries||0)+" "+t("entries","Einträge")+" · "+(gb.catalog_type_count||0)+" "+t("types","Typen"):t("No user files downloaded","Keine Benutzerdaten heruntergeladen"))
+                } else if((gb.mode||"").indexOf("handshake-")===0) {
+                    add(gb.code==="done"?t("Garmin handshake probe completed","Garmin-Handshake-Test abgeschlossen"):t("Testing Garmin handshake…","Garmin-Handshake wird geprüft…"),
+                        t("No files downloaded","Keine Dateien heruntergeladen"))
+                } else {
+                    add(gb.code==="done"?t("Bluetooth import complete","Bluetooth-Import beendet"):gpxMessage(gb.code),
+                        (gb.added||0)+" "+t("copied","kopiert")+" · "+(gb.skipped||0)+" "+t("known","bekannt")+" · "+(gb.failed||0)+" "+t("rejected","abgelehnt")+(gb.no_gps?" · "+gb.no_gps+" "+t("without GPS","ohne GPS"):"")+"\n"+t("Downloads/openExpress-UT/GPX/FromDevice","Downloads/openExpress-UT/GPX/FromDevice"))
+                }
+            }
+            if(gb.stage) {
+                var details=(gb.mode||"")+" · "+(gb.transport||"")+"\n"+gb.stage
+                if(gb.target_identity) details+="\n"+t("Selected GPSMAP identity","Ausgewählte GPSMAP-Identität")+": "+gb.target_identity
+                if(gb.pair_reply) details+="\n"+t("BlueZ Pair reply","BlueZ-Kopplungsantwort")+": "+gb.pair_reply
+                if(gb.pair_reason) details+="\n"+t("Pair failure reason","Kopplungsfehlerursache")+": "+gb.pair_reason
+                if(gb.pair_reason==="no-system-agent") details+="\n"+t("No system pairing agent. Exit terminal Bluetooth sessions and enable Bluetooth in system settings.","Kein System-Kopplungsagent. Bluetooth-Terminalsitzungen beenden und Bluetooth in den Systemeinstellungen aktivieren.")
+                if(gb.paired!==undefined) details+="\n"+t("Paired","Gekoppelt")+": "+(gb.paired?t("Yes","Ja"):t("No","Nein"))
+                if(gb.bonded!==undefined) details+="\n"+t("Bonded","Bindung gespeichert")+": "+(gb.bonded?t("Yes","Ja"):t("No","Nein"))
+                if(gb.connect_reply) details+="\n"+t("BlueZ Connect reply","BlueZ-Verbindungsantwort")+": "+gb.connect_reply
+                if(gb.connect_reason) details+="\n"+t("BlueZ failure reason","BlueZ-Fehlerursache")+": "+gb.connect_reason
+                if(gb.scan_state) details+="\n"+t("LE discovery session","BLE-Suchlauf")+": "+gb.scan_state
+                if(gb.scan_target_seen!==undefined) details+="\n"+t("Fresh GPSMAP discovery update","Aktuelle GPSMAP-Suchmeldung")+": "+(gb.scan_target_seen?t("Seen","Erkannt"):t("Not observed","Nicht beobachtet"))
+                if(gb.scan_rssi!==undefined) details+=" · "+gb.scan_rssi+" dBm"
+                if(gb.scan_error) details+="\n"+t("LE scan error","BLE-Suchfehler")+": "+gb.scan_error+(gb.scan_reason?" · "+gb.scan_reason:"")
+                if(gb.scan_stop_error) details+="\n"+t("LE scan release error","BLE-Suche Beendigungsfehler")+": "+gb.scan_stop_error
+                if(gb.link_connected!==undefined) details+="\n"+t("Bluetooth link at check","Bluetooth-Verbindung bei Prüfung")+": "+(gb.link_connected===null?t("Unknown","Unbekannt"):(gb.link_connected?t("Connected","Verbunden"):t("Disconnected","Getrennt")))
+                if(gb.services_resolved!==undefined) details+="\n"+t("Services resolved","Dienste aufgelöst")+": "+(gb.services_resolved===null?t("Unknown","Unbekannt"):(gb.services_resolved?t("Yes","Ja"):t("No","Nein")))
+                if(gb.connection_elapsed!==undefined) details+="\n"+t("Connection check elapsed","Verbindungsprüfung Dauer")+": "+gb.connection_elapsed+" s"
+                if(gb.connection_property_error) details+="\n"+t("Property check error","Geräteabfragefehler")+": "+gb.connection_property_error
+                if(gb.data_write_mode) details+="\n"+t("Data write mode","Daten-Schreibmodus")+": "+gb.data_write_mode
+                if(gb.registration_write_mode) details+="\n"+t("Registration write mode","Registrierungs-Schreibmodus")+": "+gb.registration_write_mode
+                if(gb.registration_status!==undefined) details+="\n"+t("Registration status","Registrierungsstatus")+": "+gb.registration_status
+                if(gb.last_message!==undefined) details+="\n"+t("Last GFDI message","Letzte GFDI-Nachricht")+": "+gb.last_message+" ("+gb.last_message_size+" B)"
+                if(gb.protocol_version!==undefined) details+="\n"+t("Protocol version","Protokollversion")+": "+gb.protocol_version
+                if(gb.modern_protocol!==undefined) details+="\n"+t("Modern protocol","Modernes Protokoll")+": "+(gb.modern_protocol?t("Yes","Ja"):t("No","Nein"))
+                if(gb.authentication_message!==undefined) details+="\n"+t("Authentication message","Authentifizierungsnachricht")+": "+gb.authentication_message
+                if(gb.file_types_status!==undefined) details+="\n"+t("File types response","Dateityp-Antwort")+": "+gb.file_types_status
+                if(gb.file_types_count!==undefined) details+=" · "+gb.file_types_count+" "+t("types","Typen")
+                if(gb.file_types_decoded) details+="\n"+t("Explicit GPX types","Explizite GPX-Typen")+": "+((gb.gpx_types||[]).join(", ")||t("None reported","Keine gemeldet"))
+                if(gb.response_to!==undefined) details+="\n"+t("Response to / status","Antwort auf / Status")+": "+gb.response_to+" / "+gb.response_status
+                if(gb.seconds_remaining!==undefined && (gb.mode==="observe-companion" || gb.mode==="active-catalog")) details+="\n"+t("Remaining","Verbleibend")+": "+gb.seconds_remaining+" s"
+                if(gb.sync_ready_status!==undefined) details+="\nSYNC_READY "+t("status","Status")+": "+(gb.sync_ready_status===-1?t("No response","Keine Antwort"):gb.sync_ready_status)
+                if(gb.sync_request_received!==undefined) details+="\n"+t("Sync request received","Sync-Anfrage empfangen")+": "+(gb.sync_request_received?t("Yes","Ja"):t("No","Nein"))
+                if(gb.gdi_request_status!==undefined) details+="\nGDI "+t("request status","Anfragestatus")+": "+(gb.gdi_request_status===-1?t("No response","Keine Antwort"):gb.gdi_request_status)
+                if(gb.gdi_sync_status!==undefined) details+="\nGDI "+t("sync response","Sync-Antwort")+": "+gb.gdi_sync_status
+                if(gb.directory_filter_status!==undefined) details+="\n"+t("Directory filter status","Verzeichnisfilter-Status")+": "+(gb.directory_filter_status===-1?t("No response","Keine Antwort"):gb.directory_filter_status)
+                if(gb.time_request_answered) details+="\n"+t("Requested clock response sent","Angeforderte Uhrzeitantwort gesendet")
+                if(gb.total!==undefined && (gb.mode==="tracks" || gb.mode==="discover-tracks")) details+="\n"+t("FIT activities in catalog","FIT-Aktivitäten im Katalog")+": "+gb.total
+                if(gb.catalog_bytes!==undefined) details+="\n"+t("Catalog bytes","Katalogbytes")+": "+gb.catalog_bytes
+                if(gb.dbus_error) details+="\n"+gb.dbus_error
+                add(gb.mode==="discover"?t("GPSMAP pairing details","GPSMAP-Kopplungsdetails"):t("Garmin handshake details","Garmin-Handshake-Details"),details)
+                if(gb.notify_uuid) add(t("Notification characteristic","Benachrichtigungsmerkmal"),gb.notify_uuid)
+                if(gb.write_uuid) add(t("Data-write characteristic","Daten-Schreibmerkmal"),gb.write_uuid)
+                if(gb.received_message_ids && gb.received_message_ids.length) add(t("Received GFDI message IDs","Empfangene GFDI-Nachrichtentypen"),gb.received_message_ids.join(", "))
+                if(gb.unsupported_message_ids && gb.unsupported_message_ids.length) add(t("Unsupported requests","Nicht unterstützte Anfragen"),gb.unsupported_message_ids.join(", "))
+                var ftypes=gb.file_type_entries||[]
+                for(var fi=0;fi<ftypes.length;fi++) {
+                    var ft=ftypes[fi]
+                    add(t("Advertised file type","Gemeldeter Dateityp")+" "+ft.type+"/"+ft.subtype,ft.label||"")
+                }
+                var ct=gb.catalog_types||[]
+                for(var cti=0;cti<ct.length;cti++) {
+                    var ce=ct[cti]
+                    add(t("Catalog type","Katalogtyp")+" "+ce.type+"/"+ce.subtype,ce.count+" "+t("entries","Einträge")+" · "+ce.readable+" "+t("readable without file encryption","ohne Dateiverschlüsselung lesbar"))
+                }
+            }
+            section(t("HEALTH DEVICES","GESUNDHEITSGERÄTE"))
+            add("Garmin Index BPM",t("Local blood pressure imports · experimental Bluetooth","Lokale Blutdruckimporte · experimentelles Bluetooth"),"bpm")
+            section(t("WI-FI SCALES","WLAN-WAAGEN"))
+            add("Garmin Index / Index S2",t("Local measurement import · direct Wi-Fi sync unavailable","Lokaler Messwertimport · direkter WLAN-Sync nicht verfügbar"),"scale")
+            section(t("BLUETOOTH · EXPERIMENTAL","BLUETOOTH · EXPERIMENTELL"))
+            var b=bluetooth, devices=b.devices||[], active=gbActive || ["connecting","reading","importing","gpx-running"].indexOf(b.code)>=0
+            add(b.model||"Garmin Bluetooth",bleMessage(b.code), "", "", "hero")
+            if(active && !gbActive) add(t("Files processed","Dateien verarbeitet"),(b.count||0)+" / "+(b.total||0), "",
+                {count:b.count||0,total:b.total||0},"progress")
+            if(active && !gbActive && present(b.snapshots_added))
+                add(t("New imports","Neue Importe"),(b.activities_added||0)+" "+t("activities","Aktivitäten")+" · "+(b.snapshots_added||0)+" "+t("snapshots","Snapshots")+" · "+(b.wellness_added||0)+" "+t("health files","Gesundheitsdateien")+(b.bpm_added?" · "+b.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
+            if(!devices.length) add(t("Bluetooth setup","Bluetooth-Einrichtung"),t("Put the watch in phone pairing mode and pair it in system Bluetooth settings. Install the helper from the ZIP.","Uhr in den Telefon-Kopplungsmodus versetzen und in den Bluetooth-Systemeinstellungen koppeln. Dienst aus dem ZIP installieren."))
+            for(i=0;i<devices.length;i++) {
+                var watch=devices[i]
+                add(watch.name,watch.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"))
+                if(!active) {
+                    add(t("Sync over Bluetooth","Per Bluetooth synchronisieren"),watch.name,"ble_sync",watch.id)
+                    add(t("Verify all Bluetooth files","Alle Bluetooth-Dateien prüfen"),watch.name,"ble_verify",watch.id)
+                    if(b.auto!==watch.id) add(t("Enable automatic Bluetooth sync","Automatischen Bluetooth-Sync aktivieren"),t("Every 15 minutes while the phone is awake","Alle 15 Minuten bei aktivem Telefon"),"ble_auto",watch.id)
+                }
+            }
+            if(b.auto) add(t("Disable automatic Bluetooth sync","Automatischen Bluetooth-Sync deaktivieren"),t("Stops future automatic attempts","Stoppt zukünftige automatische Versuche"),"ble_stop_auto",true)
+            var bl=info.ble_last||{}
+            if(bl.finished) {
+                add(t("Last Bluetooth import","Letzter Bluetooth-Import"),bl.added+t(" new · "," neu · ")+bl.skipped+t(" known · "," bekannt · ")+bl.failed+t(" rejected"," abgelehnt")+(bl.error?" · "+bleMessage(bl.error):""))
+                if(present(bl.snapshots_added))
+                    add(t("Imported content","Importierte Inhalte"),(bl.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(bl.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(bl.snapshots_known||0)+" "+t("known snapshots","bekannte Snapshots")+" · "+(bl.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+" · "+(bl.wellness_known||0)+" "+t("known health files","bekannte Gesundheitsdateien")+(bl.bpm_added||bl.bpm_known?" · "+(bl.bpm_added||0)+" "+t("new BP files","neue Blutdruckdateien")+" · "+(bl.bpm_known||0)+" "+t("known BP files","bekannte Blutdruckdateien"):""))
+                issues(bl.issues||[])
+            }
+            add("Garmin Connect",t("Manual upload in browser; no automatic cloud upload.","Manueller Upload im Browser; kein automatischer Cloud-Upload."),"garmin_web")
+            section(t("USB / MASS STORAGE / MTP","USB / MASSENSPEICHER / MTP"))
             add(l.model||"Garmin USB",message(l.code)+(l.backend?"   ·   "+l.backend:""),"","","hero")
             if(l.id) {
                 add("USB "+l.bus+" / "+l.addr+"   ·   "+l.id.slice(0,6),(l.firmware?"Firmware "+l.firmware:"")+(present(l.space)?"   ·   "+l.space+" GiB "+t("free","frei"):""))
-                if(l.code==="importing" || l.code==="reading") add(t("Progress","Fortschritt"),(l.count||0)+" / "+(l.total||0))
-                else {
+                if(l.transport==="mass") add(t("USB Mass Storage","USB-Massenspeicher"),t("Read-only FIT import; MTP is not needed","FIT-Import ohne Schreibzugriff; MTP nicht nötig"))
+                if(l.code==="mass-mount-required" || l.code==="mass-mount-failed") add(t("Mount Garmin storage","Garmin-Speicher einhängen"),t("In the extracted ZIP run bash mount-garmin.sh; then Sync now.","Im entpackten ZIP bash mount-garmin.sh ausführen; danach synchronisieren."))
+                if(l.code==="importing" || l.code==="reading") {
+                    var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
+                    add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
+                }
+                else if(!gpBusy) {
                     add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
                     add(t("Verify all files","Alle Dateien prüfen"),t("Read every file again","Alle Dateien erneut lesen"),"verify",l.id)
                 }
                 if(l.stable && !l.trusted) add(t("Trust this watch","Dieser Uhr vertrauen"),t("Sync automatically on connection","Beim Anschließen automatisch synchronisieren"),"trust",l.id)
                 if(!l.stable) add(t("Manual sync only","Nur manueller Sync"),t("No stable serial number","Keine stabile Seriennummer"))
-            } else add(t("USB setup","USB-Einrichtung"),t("Install the helper from the ZIP. Connect one watch via OTG and choose MTP.","Dienst aus dem ZIP installieren. Eine Uhr per OTG anschließen und MTP wählen."))
+            } else add(t("USB setup","USB-Einrichtung"),t("Install the helper from the ZIP. Connect one watch via OTG in data transfer mode.","Dienst aus dem ZIP installieren. Eine Uhr per OTG im Datenübertragungsmodus anschließen."))
             for(i=0;i<d.notes.length;i++) add("GarminDevice.xml",d.notes[i])
             section(t("TRUSTED DEVICES","VERTRAUTE GERÄTE"))
             if(!info.trusted.length) add(t("No automatic imports","Keine automatischen Importe"))
@@ -144,6 +1419,7 @@ MainView {
             if(r.finished) {
                 section(t("LAST IMPORT","LETZTER IMPORT"))
                 add(new Date(r.finished*1000).toLocaleString(),r.added+t(" new · "," neu · ")+r.skipped+t(" known · "," bekannt · ")+r.failed+t(" skipped"," übersprungen"))
+                if(present(r.wellness_added)) add(t("Imported content","Importierte Inhalte"),(r.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(r.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(r.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+(r.bpm_added?" · "+r.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
                 issues(r.issues)
             }
         } else {
@@ -154,32 +1430,78 @@ MainView {
             section(t("STORAGE & DIAGNOSTICS","SPEICHER & DIAGNOSE"))
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
-            add("openExpress   /   0.3.0",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            add("openExpress   /   0.31.0",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
     function go(index) {
+        gpxConfirm=""
         page=index
         selected=null
+        fromCalendar=false
+        healthDay=""; healthMode="daily"; dayRequest++
         feed.positionViewAtBeginning()
     }
     function act(r) {
         var k=r.action
-        if(k==="devices") go(2)
-        else if(k==="all") {filterIndex=0; go(1)}
+        if(k==="gpx_ble_discover") sendGpxBle("discover", "")
+        else if(k==="gpx_ble_discover_tracks") sendGpxBle("discover-tracks", "")
+        else if(k==="gpx_ble_pair") selectGpxBle(r.value.job,r.value.device)
+        else if(k==="gpx_ble_files") sendGpxBle("files",r.value)
+        else if(k==="gpx_ble_tracks") sendGpxBle("tracks",r.value)
+        else if(k==="gpx_ble_probe") sendGpxBle("probe",r.value)
+        else if(k==="gpx_ble_link") sendGpxBle("link-connect",r.value)
+        else if(k==="gpx_ble_active") sendGpxBle("active-catalog",r.value)
+        else if(k==="gpx_ble_observe") sendGpxBle("observe-companion",r.value)
+        else if(k==="gpx_ble_catalog") sendGpxBle("catalog",r.value)
+        else if(k==="gpx_ble_handshake_rx") sendGpxBle("handshake-ml-rx",r.value)
+        else if(k==="gpx_ble_handshake_tx") sendGpxBle("handshake-ml-tx",r.value)
+        else if(k==="gpx_ble_handshake_legacy") sendGpxBle("handshake-legacy",r.value)
+        else if(k==="gpx_select") gpxConfirm=r.value.key
+        else if(k==="gpx_send") sendGpx("push",r.value.device,r.value.token)
+        else if(k==="gpx_pull") sendGpx("pull",r.value,"")
+        else if(k==="pdf_report") exportReport(r.value.mode,r.value.anchor)
+        else if(k==="manual_open") openManual(r.value)
+        else if(k==="manual_new") beginManual(r.value)
+        else if(k==="manual_edit") beginManual(r.value.kind,r.value)
+        else if(k==="devices") go(2)
+        else if(k==="health") go(4)
+        else if(k==="scale") openScale()
+        else if(k==="bpm") openScale("bpm")
+        else if(k==="scale_file") loadScale(r.value,30)
+        else if(k==="scale_days" && scaleSelection) loadScale(scaleSelection,r.value)
+        else if((k==="scale_include" || k==="bpm_include") && scaleSelection) {
+            var chosen=r.value, target=page
+            py.call(k==="bpm_include"?"mobile.bpm_include":"mobile.scale_include",[chosen.id,!chosen.included],function(ok) {
+                if(!ok) errorText=t("File changed or unavailable","Datei geändert oder nicht verfügbar")
+                else { errorText=""; if(page===target) openScale(target===8?"bpm":"scale"); else refresh() }
+            })
+        }
+        else if(k==="scale_clear" || k==="bpm_clear") py.call(k==="bpm_clear"?"mobile.bpm_clear":"mobile.scale_clear",[],function(ok) {
+            if(ok) { if(page===7 || page===8) openScale(page===8?"bpm":"scale"); else refresh() }
+        })
+        else if(k==="calendar") go(5)
+        else if(k==="statistics") openStatistics(r.value)
+        else if(k==="statistics_back") go(periodOrigin)
+        else if(k==="snapshots") { go(4); healthMode="snapshots" }
+        else if(k==="open_daily") { if(page===5) fromCalendar=true; loadDay(r.value) }
+        else if(k==="all") {filterName=""; go(1)}
         else if(k==="back") go(1)
         else if(k==="scan") refresh()
-        else if(k==="filter") filterIndex=(filterIndex+1)%sports.length
-        else if(k==="open") {
+        else if(k==="garmin_web") Qt.openUrlExternally("https://connect.garmin.com/modern/import-data")
+        else if(k==="filter") filterName=sportFilters[(sportFilters.indexOf(filterName)+1)%sportFilters.length]
+        else if(k==="open" || k==="open_health") {
             stats={loading:true}
-            page=1
+            fromCalendar=page===5
+            page=k==="open_health"?4:1
+            if(k==="open_health") { healthMode="snapshots"; healthDay=""; dayRequest++ }
             selected=r.value
             feed.positionViewAtBeginning()
             var key=selected.id
             py.call("mobile.details",[key],function(result){if(selected && selected.id===key) stats=result})
         } else if(k) {
             py.call("mobile.change",[k,r.value],function(ok){
-                errorText=ok?"":t("Reconnect the watch","Uhr erneut anschließen")
+                errorText=ok?"":t("Device unavailable or sync already running","Gerät nicht verfügbar oder Sync läuft bereits")
                 poll()
             })
         }
@@ -187,28 +1509,30 @@ MainView {
     function refresh() {
         if(busy || !ready) return
         busy=true
-        py.call("mobile.scan",[],function(result){dataSet=result;busy=false})
+        py.call("mobile.scan",[],function(result){dataSet=result;if(sportFilters.indexOf(filterName)<0) filterName="";busy=false;if(page===4 && healthMode==="daily" && healthDay) loadDay(healthDay,false);else if(page===6) loadPeriod(periodMode,periodAnchor,false)})
     }
     function poll() {
         if(!ready || polling || busy) return
         polling=true
         py.call("mobile.state",[],function(result){
             polling=false
+            if(info.live.id!==result.live.id || info.live.bus!==result.live.bus || info.live.addr!==result.live.addr) gpxConfirm=""
             if(JSON.stringify(info)!==JSON.stringify(result)) info=result
-            if(seenRevision!==String(result.revision) && (seenRevision==="" || result.live.code!=="importing")) {
+            if(pdfFeedback.ok && result.report_export && result.report_export.id===pdfFeedback.id) pdfFeedback={}
+            if(seenRevision!==String(result.revision) && (seenRevision==="" || (result.live.code!=="importing" && (!result.ble || result.ble.code!=="importing")))) {
                 seenRevision=String(result.revision)
                 refresh()
             }
         })
     }
-    Timer { interval: 4000; running: win.ready && Qt.application.state===Qt.ApplicationActive; repeat: true; onTriggered: win.poll() }
+    Timer { interval: (win.info.gpx_ble && (win.info.gpx_ble.mode==="discover" || win.info.gpx_ble.mode==="discover-tracks") && win.info.gpx_ble.code==="running")?1500:4000; running: win.ready && Qt.application.state===Qt.ApplicationActive; repeat: true; onTriggered: { win.currentDay=win.localDay(); win.poll() } }
     Python {
         id: py
         Component.onCompleted: {
             addImportPath(Qt.resolvedUrl("."))
             importModule("mobile",function(){win.ready=true;win.poll()})
         }
-        onError: { win.errorText=traceback; win.busy=false; win.polling=false }
+        onError: { win.gpxRequesting=false; win.gpxBleRequesting=false; if(win.pdfRequesting) {win.pdfRequesting=false;win.pdfFeedback={code:"error",error:"generate"}}; win.errorText=traceback; win.busy=false; win.polling=false; if(win.page===9) {win.manualBusy=false;win.manualError=win.manualErrorMessage("");if(!win.manualDraft) win.manualData={error:true}}; if(win.page===6) win.periodData={error:true}; if(win.page===7 || win.page===8) {win.scaleSources={};win.scaleResult={error:true}} }
     }
     Rectangle {
         anchors.fill: parent
@@ -217,13 +1541,14 @@ MainView {
             anchors.fill: parent
             Item {
                 width: parent.width; height: 74*u
-                Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.3.0"; color:accent; font.pixelSize:13*u }
+                Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.31.0"; color:accent; font.pixelSize:13*u }
             }
             ListView {
                 id: feed
                 width: parent.width
-                height: parent.height-140*u
+                visible: !(win.page===9 && win.manualDraft)
+                height: visible ? parent.height-140*u : 0
                 clip:true
                 spacing:9*u
                 model: win.contentRows
@@ -244,7 +1569,7 @@ MainView {
                         width:parent.width-(entry.action?50:32)*u
                         spacing:5*u
                         Text {
-                            width:parent.width; text:entry.heading; textFormat:Text.PlainText
+                            width:parent.width; text:entry.heading; visible:text.length>0; textFormat:Text.PlainText
                             color:small || entry.kind==="hero"?win.accent:win.ink
                             font.pixelSize:(small?12:entry.kind==="hero"?24:16)*u
                             font.bold:true; wrapMode:Text.WrapAnywhere
@@ -253,9 +1578,135 @@ MainView {
                             width:parent.width; text:entry.body; visible:text.length>0; textFormat:Text.PlainText
                             color:win.muted; font.pixelSize:15*u; wrapMode:Text.Wrap
                         }
+                        Loader {
+                            width:parent.width
+                            active:entry.kind==="period_control"
+                            visible:active
+                            height:active && item?item.implicitHeight:0
+                            sourceComponent:PeriodControl {
+                                mode:win.periodMode
+                                caption:win.periodCaption()
+                                navReady:!!win.periodData.start
+                                nextAvailable:!!win.periodData.next && win.periodData.next<=win.currentDay
+                                german:win.de
+                                scaleUnit:win.u
+                                ink:win.ink
+                                muted:win.muted
+                                background:win.bg
+                                accent:win.accent
+                                onModeChosen:if(value!==win.periodMode) win.loadPeriod(value,win.periodAnchor)
+                                onStep: { if(delta<0 && win.periodData.previous) win.loadPeriod(win.periodMode,win.periodData.previous); else if(delta>0 && win.periodData.next && win.periodData.next<=win.currentDay) win.loadPeriod(win.periodMode,win.periodData.next) }
+                                onCurrentChosen:win.loadPeriod(win.periodMode,win.currentDay)
+                            }
+                        }
+                        Loader {
+                            width:parent.width
+                            active:entry.kind==="bpm_chart"
+                            visible:active
+                            height:active?195*u:0
+                            sourceComponent:BloodPressureChart {
+                                metric:card.entry.value||({points:[]})
+                                systolicColor:win.dark?"#e68587":"#a83b50"
+                                diastolicColor:win.dark?"#63b9e8":"#17689d"
+                                axisColor:win.muted
+                                scaleUnit:win.u
+                                german:win.de
+                            }
+                        }
+                        Loader {
+                            width:parent.width
+                            active:entry.kind==="period_chart"
+                            visible:active
+                            height:active?(card.entry.value.mode==="training_status"?Math.min(270,120+14*(card.entry.value.categories||[]).length):card.entry.value.training_trend && card.entry.value.mode==="status_months"?270:card.entry.value.mode==="status_months"?230:170)*u:0
+                            sourceComponent:PeriodChart {
+                                metric:card.entry.value||({points:[]})
+                                lineColor:win.dark?(metric.color||win.accent):win.accent
+                                axisColor:win.muted
+                                scaleUnit:win.u
+                                german:win.de
+                            }
+                        }
+                        Loader {
+                            width:parent.width
+                            active:entry.kind==="calendar"
+                            visible:active
+                            height:active && item?item.implicitHeight:0
+                            sourceComponent:MonthCalendar {
+                                selectedDay:win.calendarDay
+                                todayDay:win.currentDay
+                                dayIndex:win.dataSet.calendar_days||({})
+                                german:win.de
+                                scaleUnit:win.u
+                                ink:win.ink
+                                muted:win.muted
+                                panel:win.panel
+                                background:win.bg
+                                accent:win.accent
+                                activityColor:win.dark?"#e5aa66":"#a65d13"
+                                wellnessColor:win.dark?"#51cbb1":"#087d68"
+                                snapshotColor:win.dark?"#ab96e8":"#7652ac"
+                                scaleColor:win.dark?"#63b9e8":"#17689d"
+                                bpmColor:win.dark?"#e68587":"#a83b50"
+                                onDateChosen:win.calendarDay=day
+                            }
+                        }
+                        Loader {
+                            width:parent.width
+                            active:entry.kind==="chart"
+                            visible:active
+                            height:active?148*u:0
+                            sourceComponent:HealthChart {
+                                metric:card.entry.value||({points:[]})
+                                lineColor:win.dark?(metric.color||win.accent):win.accent
+                                axisColor:win.muted
+                                scaleUnit:win.u
+                                beatLabel:win.t("beat","Schlag")
+                                secondsLabel:"s"
+                            }
+                        }
+                        Loader {
+                            width:parent.width
+                            active:entry.kind==="sleep"
+                            visible:active
+                            height:active?180*u:0
+                            sourceComponent:SleepChart {
+                                metric:card.entry.value
+                                axisColor:win.muted
+                                scaleUnit:win.u
+                                german:win.de
+                            }
+                        }
+                        Rectangle {
+                            width:parent.width
+                            height:entry.kind==="progress"?7*u:0
+                            visible:entry.kind==="progress"
+                            radius:height/2
+                            color:win.bg
+                            Rectangle {
+                                height:parent.height
+                                width:parent.width*(entry.kind==="progress" && entry.value.total>0?Math.min(1,entry.value.count/entry.value.total):0)
+                                radius:height/2
+                                color:win.accent
+                            }
+                        }
                     }
                     Text { visible:!!entry.action; text:"›"; color:accent; font.pixelSize:24*u; anchors.right:parent.right; anchors.rightMargin:14*u; anchors.verticalCenter:parent.verticalCenter }
                     MouseArea { id:tap; anchors.fill:parent; enabled:!!card.entry.action && win.ready; onClicked:win.act(card.entry) }
+                }
+            }
+            Loader {
+                active:win.page===9 && !!win.manualDraft
+                visible:active
+                width:parent.width
+                height:active?parent.height-140*u:0
+                sourceComponent:ManualEntry {
+                    initial:win.manualDraft||({})
+                    german:win.de; scaleUnit:win.u
+                    ink:win.ink; muted:win.muted; accent:win.accent; background:win.bg; panel:win.panel
+                    busy:win.manualBusy; errorText:win.manualError
+                    onSubmitted:win.saveManual(fields)
+                    onCancelled:win.cancelManual()
+                    onDeleteRequested:win.deleteManual()
                 }
             }
             Rectangle {
@@ -265,10 +1716,10 @@ MainView {
                     Repeater {
                         model:win.tabs
                         delegate: Item {
-                            width:parent.width/4; height:parent.height
+                            width:parent.width/win.tabs.length; height:parent.height
                             Rectangle { anchors.horizontalCenter:parent.horizontalCenter; width:parent.width*0.62; height:3*u; color:win.accent; visible:index===page }
-                            Text { anchors.centerIn:parent; text:modelData; color:index===page?win.accent:win.muted; font.pixelSize:13*u; font.bold:index===page }
-                            MouseArea {anchors.fill:parent; onClicked:win.go(index)}
+                            Text { anchors.centerIn:parent; width:parent.width-4*u; horizontalAlignment:Text.AlignHCenter; text:modelData; color:index===page?win.accent:win.muted; font.pixelSize:13*u; minimumPixelSize:9*u; fontSizeMode:Text.HorizontalFit; elide:Text.ElideRight; font.bold:index===page }
+                            MouseArea {anchors.fill:parent; enabled:!(win.page===9 && win.manualDraft); onClicked:win.go(index)}
                         }
                     }
                 }

@@ -21,8 +21,11 @@ Entry=namedtuple('Entry','name size ref store modified',defaults=('',0))
 @contextmanager
 def connect(bus,addr,metadata=None):
     if c.sizeof(P)!=8:
-        raise RuntimeError("Direct USB requires 64-bit Linux")
-    lib=c.CDLL("libmtp.so.9")
+        raise RuntimeError("direct-64bit")
+    try:
+        lib=c.CDLL("libmtp.so.9")
+    except OSError as exc:
+        raise RuntimeError("missing-mtp") from exc
     def bind(name,result,*args):
         f=getattr(lib,'LIBMTP_'+name)
         f.argtypes=args
@@ -33,7 +36,7 @@ def connect(bus,addr,metadata=None):
     n=c.c_int()
     detect=bind('Detect_Raw_Devices',c.c_int,c.POINTER(type(raw)),c.POINTER(c.c_int))
     if detect(c.byref(raw),c.byref(n)):
-        raise RuntimeError("No accessible MTP device. Check USB mode and permissions.")
+        raise RuntimeError("mtp-no-device")
     dev=None
     try:
         for i in range(n.value):
@@ -42,9 +45,9 @@ def connect(bus,addr,metadata=None):
                 dev=bind('Open_Raw_Device_Uncached',c.POINTER(Device),type(raw))(c.byref(r))
                 break
         if not dev:
-            raise RuntimeError("Garmin MTP unavailable or busy")
+            raise RuntimeError("mtp-open-failed")
         if bind('Get_Storage',c.c_int,P,c.c_int)(dev,0)<0:
-            raise RuntimeError("Cannot list Garmin storage")
+            raise RuntimeError("mtp-storage-failed")
         listing=bind('Get_Files_And_Folders',FP,P,U,U)
         destroy=bind('destroy_file_t',None,FP)
         download=bind('Get_File_To_File_Descriptor',c.c_int,P,U,c.c_int,P,P)
@@ -75,14 +78,14 @@ def connect(bus,addr,metadata=None):
                 ids.append(storage.contents.id)
                 storage=storage.contents.next
             for sid in ids:
-                parent=0xffffffff
-                for folder in ('garmin','activity'):
-                    parent=next((i for name,i,_,kind,_ in children(sid,parent)
-                                 if kind==0 and name.lower()==folder),None)
-                    if parent is None:
-                        break
-                else:
-                    yield [Entry(name,size,i,str(sid),mtime) for name,i,size,kind,mtime in children(sid,parent) if kind!=0]
+                parent=next((i for name,i,_,kind,_ in children(sid,0xffffffff)
+                             if kind==0 and name.lower()=='garmin'),None)
+                if parent is None:
+                    continue
+                for folder,i,_,kind,_ in children(sid,parent):
+                    if kind==0 and folder.lower() in ('activity','activities','hsa','monitor','monitoring','sleep','hrvstatus','metrics'):
+                        store=str(sid)+('' if folder.lower()=='activity' else '/'+folder)
+                        yield [Entry(name,size,ident,store,mtime) for name,ident,size,kind,mtime in children(sid,i) if kind!=0]
         def fetch(entry,out):
             if download(dev,entry.ref,out.fileno(),None,None):
                 raise OSError("MTP transfer failed")

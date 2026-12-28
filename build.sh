@@ -4,23 +4,57 @@ cd "$(dirname "$0")"
 python3 -B test.py
 python3 -B test_mtp.py
 python3 -B test_release.py
+python3 -B test_ble.py
+python3 -B test_pairing.py
+python3 -B test_dependencies.py
+python3 -B test_mass.py
+python3 -B test_sports.py
+python3 -B test_health.py
+python3 -B test_wellness.py
+python3 -B test_calendar.py
+python3 -B test_insights.py
+python3 -B test_counters.py
+python3 -B test_movement.py
+python3 -B test_calories.py
+python3 -B test_fitness.py
+python3 -B test_breathing.py
+python3 -B test_training.py
+python3 -B test_readiness.py
+python3 -B test_scale.py
+python3 -B test_scale_health.py
+python3 -B test_bloodpressure.py
+python3 -B test_manual.py
+python3 -B test_reports.py
+python3 -B test_gpx.py
+python3 -B test_gpx_ble.py
+if command -v node >/dev/null 2>&1; then node test_calendar.js; node test_insights.js; fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/control"
-cp manifest.json "$tmp/control/manifest"
-python3 - <<'PY' > "$tmp/control/control"
+python3 - "$tmp/control" <<'PY'
 import json
+import pathlib
+import subprocess
+import sys
 m=json.load(open("manifest.json"))
-print("Click-Version: 0.4")
-print("Package:",m["name"])
-for key in ["version","architecture","maintainer","description"]:
-    print(key.title()+":",m[key])
+m["installed-size"]=int(subprocess.check_output(["du","-ks","--apparent-size","app"],text=True).split()[0])
+out=pathlib.Path(sys.argv[1])
+(out/"manifest").write_text(json.dumps(m,indent=2)+"\n")
+with (out/"control").open("w") as f:
+    print("Click-Version: 0.4", file=f)
+    print("Package:",m["name"],file=f)
+    for key in ["version","architecture","maintainer","description","installed-size"]:
+        print(key.title()+":",m[key],file=f)
 PY
-(cd app && md5sum *.py *.svg *.qml *.json *.desktop LICENSE > "$tmp/control/md5sums" && tar --sort=name --mtime=@0 --owner=0 --group=0 -czf "$tmp/data.tar.gz" *.py *.svg *.qml *.json *.desktop LICENSE)
+# Every member in the Click data tarball must be relative to "./".
+# Avoid implicit inclusion of editor backups, bytecode, or test data.
+(cd app && md5sum *.py *.svg *.qml *.json *.desktop LICENSE > "$tmp/control/md5sums" && tar --sort=name --mtime=@0 --owner=0 --group=0 -czf "$tmp/data.tar.gz" ./*.py ./*.svg ./*.qml ./*.json ./*.desktop ./LICENSE)
 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$tmp/control" -czf "$tmp/control.tar.gz" .
 echo 2.0 > "$tmp/debian-binary"
 echo 0.4 > "$tmp/_click-binary"
-out="$PWD/openexpress.private_0.3.0_all.click"
+out="$PWD/openexpress.private_0.31.0_all.click"
 (cd "$tmp" && ar rcD package.click debian-binary _click-binary control.tar.gz data.tar.gz && mv package.click "$out")
+# Check the actual finished archive, not just dpkg's permissive extractor.
+python3 -B test_click.py "$out"
 dpkg-deb -x "$out" "$tmp/check"
 (cd "$tmp/check" && md5sum -c ../control/md5sums)
