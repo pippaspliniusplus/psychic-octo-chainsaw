@@ -31,3 +31,11 @@ For installation download the complete ZIP (source, helper scripts, documentatio
 | 0.9.0 | [ZIP](0.9.0/openExpress-UT-0.9.0.zip) | [Click](0.9.0/openexpress.private_0.9.0_all.click) | [Checksums](0.9.0/SHA256SUMS) |
 | 0.8.0 | [ZIP](0.8.0/openExpress-UT-0.8.0.zip) | [Click](0.8.0/openexpress.private_0.8.0_all.click) | [Checksums](0.8.0/SHA256SUMS) |
 | 0.7.0 | [ZIP](0.7.0/openExpress-UT-0.7.0.zip) | [Click](0.7.0/openexpress.private_0.7.0_all.click) | [Checksums](0.7.0/SHA256SUMS) |
+| 0.6.1 | [ZIP](0.6.1/openExpress-UT-0.6.1.zip) | [Click](0.6.1/openexpress.private_0.6.1_all.click) | [Checksums](0.6.1/SHA256SUMS) |
+| 0.6.0 | [ZIP](0.6.0/openExpress-UT-0.6.0.zip) | [Click](0.6.0/openexpress.private_0.6.0_all.click) | [Checksums](0.6.0/SHA256SUMS) |
+| 0.5.0 | [ZIP](0.5.0/openExpress-UT-0.5.0.zip) | [Click](0.5.0/openexpress.private_0.5.0_all.click) | [Checksums](0.5.0/SHA256SUMS) |
+| 0.4.4 | [ZIP](0.4.4/openExpress-UT-0.4.4.zip) | [Click](0.4.4/openexpress.private_0.4.4_all.click) | [Checksums](0.4.4/SHA256SUMS) |
+| 0.4.3 | [ZIP](0.4.3/openExpress-UT-0.4.3.zip) | [Click](0.4.3/openexpress.private_0.4.3_all.click) | [Checksums](0.4.3/SHA256SUMS) |
+| 0.4.2 | [ZIP](0.4.2/openExpress-UT-0.4.2.zip) | [Click](0.4.2/openexpress.private_0.4.2_all.click) | [Checksums](0.4.2/SHA256SUMS) |
+| 0.4.1 | [ZIP](0.4.1/openExpress-UT-0.4.1.zip) | [Click](0.4.1/openexpress.private_0.4.1_all.click) | [Checksums](0.4.1/SHA256SUMS) |
+| 0.4.0 | [ZIP](0.4.0/openExpress-UT-0.4.0.zip) | [Click](0.4.0/openexpress.private_0.4.0_all.click) | [Checksums](0.4.0/SHA256SUMS) |
