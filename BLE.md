@@ -6,7 +6,7 @@
 
 **Implemented:** paired Garmin candidate listing via the BlueZ system bus; explicit watch selection; read-only legacy GFDI activity / Health Snapshot / wellness / blood pressure directory and file downloads via direct or ordinary Multi-Link BLE; chunk CRC and size enforcement; FIT validation; atomic local publication; per-entry checkpoint and deduplication; opt-in periodic import. The existing viewer and USB helper use the same local inbox and SQLite database. BLE has separate state, requests, last result, service and temporary-file prefix, so it does not overwrite USB progress. Use only your own paired device. No account credentials, telemetry or network requests by either helper. Bluetooth directory filtering allows activity 4, blood pressure 14, HSA 70, monitoring 15/28/32, relevant metrics 44, sleep 49 and HRV 68. Files are validated locally; unsupported metrics are rejected. Type 14 BP files are routed to the private BloodPressure subfolder and counted separately. Index BPM candidate recognition and simulated GFDI transfer are implemented in 0.19.0; actual Index BPM service/handshake compatibility is unverified. Direct Wi-Fi is not implemented. Only attempt secure pairing with your own device; the existing protocol does not bypass extra authentication. The BLE helper also handles explicit FIT export of a selected local workout (not Health Snapshots or daily wellness files) into Downloads for manual browser upload; nothing is exported by default.
 
-**Not implemented:** in-app PIN entry or pairing agent, modern FileAccess/Sync2, MLR, Garmin's application-layer auth, automatic cloud uploads, background operation during phone suspend, historical wellness data, notifications, courses, settings and updates. Ordinary Multi-Link may be unavailable even on devices showing its service UUID. A current Garmin watch can require a newer protocol; this is intentionally a limited compatibility preview, not a full Garmin Connect replacement.
+**Not implemented:** in-app PIN entry or pairing agent, modern FileAccess/Sync2, MLR, Garmin's application-layer auth, automatic cloud uploads, background operation during phone suspend, guaranteed complete historical wellness exposure, notifications, courses, settings and updates. Ordinary Multi-Link may be unavailable even on devices showing its service UUID. A current Garmin watch can require a newer protocol; this is intentionally a limited compatibility preview, not a full Garmin Connect replacement.
 
 **Protocol references (facts only, independent implementation):**
 
@@ -115,3 +115,149 @@ pair a newly observed unpaired identity. It reuses the active discovery
 client through the GFDI transfer, with its scan released between verified
 link/service resolution and GATT access. A different identity is never
 silently chosen, and ordinary pairing-only discovery remains separate.
+
+
+## 0.32.0 watch sync troubleshooting
+
+In Devices → Watches → Bluetooth select the paired Instinct (or other watch).
+Try **Sync over Bluetooth** first. Its last result shows the sync stage,
+compatible catalog file count and activity count. If no compatible files are
+exposed or the normal handshake fails, explicitly try **Recover sync using
+active Garmin session**. It uses the active legacy GFDI session described above,
+including a requested clock response, an all-files directory filter, and the
+same verified read-only FIT importer; it does not bypass authentication,
+modify or delete remote files, or export anything to a cloud account.
+The recovery request is one-off, not an automatic retry setting.
+USB import and GPSMAP-specific discovery/diagnostics remain separate.
+The GPSMAP Bluetooth log updates in place while scrolling; report the
+last sync stage and error if the watch still fails on physical hardware.
+
+
+## 0.33.0 watch health import
+
+The Instinct 2S Solar owner confirmed ordinary synchronization in 0.32.0,
+but not overnight daily health data or Health Snapshot import. There is no
+physical FIT/directory capture confirming the exact cause yet.
+
+Normal watch sync now requests DIRECTORY_FILTER (5007) with value 0
+(no filter) after the existing handshake. A response is optional; a
+refused or ignored request does not prevent reading the available catalog.
+The explicit active session also requests the full catalog, but for watches
+the optional file-type response no longer blocks a directory download.
+The GPSMAP handshake/catalog behavior is unchanged.
+
+Supported FIT file subtypes remain 4 (activity, including sport-60 snapshots),
+14 (blood pressure), 15/28/32 (monitoring), 44 (metrics), 49 (sleep),
+68 (HRV) and 70 (HSA). HSA and wellness files are prioritized. Explicit
+download-level refusal codes 1/2/3 (missing, unreadable, not ready) are
+recoverable for individual non-directory downloads; corrupted or partial
+transfers remain failures. Encrypted entries are not transferred. If a
+wellness file grows since the catalog snapshot, the actual bounded transfer
+length, rolling CRC and full FIT validation control import.
+
+Files with directory timestamps within the last 72 hours are re-read when
+they are wellness types, even with unchanged metadata. The explicit active
+watch session rechecks all wellness and HSA files. Old activity checkpoints
+remain reusable if local content validates. Wellness checkpoints use the
+new typed source key; old ones are re-read. Exact content is deduplicated;
+revisions of the same logical file are kept, with newer confirmed revisions
+winning overlapping daily readings at identical FIT creation timestamps.
+The database migration adds one table without deleting old data.
+
+On the phone, install the **complete ZIP**, then try normal Bluetooth sync.
+If overnight data remain missing, select **Sync health data (active session)**
+under Devices → Watches → Bluetooth. This is a one-off experimental
+alternative; it may respond to a legitimate requested clock query.
+Check the wake-up date in Daily Health and the separate Health Snapshots
+view. The watch file catalog shows what was exposed by type, what was
+imported/known/rejected, and whether the no-filter request was accepted.
+A separate HSA file count of zero does not rule out sport-60 snapshots in
+activity files. If data are missing, report those counts and the last sync
+stage. USB is still the fallback. The full catalog is not a guarantee of
+access to all historical data; the watch controls what it exposes.
+
+Protocol references: Gadgetbridge Garmin protocol (directory filter 5007),
+and divecomputer-rs legacy Garmin protocol (download status and size)
+listed above. Simulated tests are not confirmation on physical hardware.
+
+
+## 0.34.0 response to the physical Instinct 2S Solar result
+
+The user screenshot confirms the bonded Instinct 2S Solar reached
+directory-download over ordinary Multi-Link TX with zero new, known or
+rejected compatible FIT records. The screenshot does not distinguish an
+empty directory response from a directory containing only reserved or
+unsupported entries, and does not establish whether the normal or active
+session was used.
+
+Normal watch sync now reads directory zero exactly as before 0.33.0
+(without a directory-filter command), then uses the documented 5007
+selectors 3 (pending upload) and 0 (unfiltered) if actual sleep, monitoring
+and snapshot records have not all been found. The explicit active watch
+session performs its existing restricted initialization, then queries
+3, 1 (default), 0; if none exposes any supported entry, it makes one new
+ordinary session and reads its original directory. GPSMAP active
+initialization retains its original ordering and required type metadata.
+BPM retains its original single directory request. Filter responses are
+optional; a timeout waiting for the optional acknowledgement is distinct
+from a transfer timeout. Only a complete, explicitly rejected directory
+request can be retried under another selector; protocol and integrity
+errors remain fatal. Files are downloaded under the catalog selection that
+exposed their index; identical candidate metadata in the same job does
+not cause repeated processing. Counts in the combined catalog describe
+references seen across directory views, not necessarily unique files on
+the watch. Exact FIT contents are still deduplicated.
+
+The new Watch directory attempts row is placed near the watch sync stage,
+above the sync buttons. Check its helper build (0.34.0), original/active
+session, filter acknowledgement, directory byte length, number of
+non-reserved entries, actual FIT entries, supported FIT entries and other
+type-pair counts. A zero-byte directory, a 16-byte reserved-only response,
+and a directory containing unknown types are different cases. No attempt
+to read guessed file indexes, bypass authentication, archive files or
+claim successful completion on an empty catalog. If all supported
+selectors remain empty, compare with a fresh recorded health snapshot
+and the existing USB importer, and report the directory attempt rows.
+These changes are exercised with simulated peers; the Instinct 2S Solar
+still requires live hardware confirmation.
+
+Reference: Gadgetbridge Garmin protocol, 5007 Directory Filter (0, 1, 3),
+and divecomputer-rs GFDI directory/file status description, linked above.
+
+
+## 0.35.0 confirmed active watch session
+
+Physical Instinct 2S Solar test on 0.34.0: the ordinary session returned
+32 B with zero ordinary entries for all tested selectors. The active
+session accepted the pending selector and completed at file-download,
+Multi-Link TX / GFDI 150, with 304 B, 19 entries, 18 FIT entries, 14
+supported and one non-FIT type pair 1/0. User reported that synchronization
+seemed to work. A supported catalog count is not a new-import count;
+the screenshot did not include new/known/rejected totals or specific
+daily records. The one-pass completion is consistent with the previously
+implemented early-stop condition for recognized sleep, monitoring and
+snapshot files.
+
+Normal, verify and opt-in automatic watch requests on this exact model
+now select the proven active pending-first session directly. The same
+0.34.0 active handshake, filter order (3,1,0) and one ordinary fallback
+if no supported entries are exposed are retained. The model check uses
+the advertised name (case/space/trademark normalization), not a mutable
+alias if the advertised name exists. Other model defaults are unchanged.
+Normal/automatic requests do not force full historic wellness downloads;
+recent mutable files still re-read and existing validated snapshots
+deduplicate as implemented in 0.33.0. Explicit Verify forces a re-read.
+The existing user-controlled automatic schedule stays at every 15 minutes
+while the phone is awake. Active sync may reply to a clock request, as
+the tested manual path already did; no extra Garmin settings changes,
+remote file mutations or authentication bypass.
+
+Use the new **Sync using standard session** action for compatibility if
+the active initialization fails, without altering the default for future
+attempts or the existing bond. Diagnostics and actual new/known/rejected
+sleep/snapshot/wellness file counts are nearer the top of the watch
+Bluetooth section. Install the complete ZIP to update both helpers
+and app. Verify today's wake-up date in Daily Health and the latest
+Health Snapshot. The physical result establishes file discovery and
+completion on the active path; actual displayed values and the promoted
+default/auto behavior still require confirmation.

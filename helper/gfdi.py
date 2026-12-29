@@ -16,6 +16,10 @@ DOWNLOAD, DATA, RESPONSE, DEVICE_INFO = 5002, 5004, 5000, 5024
 class ProtocolError(RuntimeError):
     pass
 
+class FileRejected(ProtocolError):
+    """A complete explicit nonzero DOWNLOAD reply, before data is sent."""
+
+
 def crc16(data, seed=0):
     for byte in data:
         seed ^= byte
@@ -96,6 +100,33 @@ def directory(raw,subtypes=(4,14,15,28,32,44,49,68,70)):
         seen.add(index)
         entries.append((index,number,size,stamp))
     return sorted(entries,key=lambda e:(e[3],e[0]),reverse=True)
+
+WATCH_WELLNESS_TYPES=frozenset((15,28,32,44,49,68))
+WATCH_FIT_TYPES=WATCH_WELLNESS_TYPES | {4,14,70}
+
+def watch_catalog(raw):
+    """FIT-only catalog, including unknown subtypes for diagnostics.
+
+    Unlike a positional header assumption, ignore reserved indexes and only
+    accept actual FIT entries. A duplicate supported index is ambiguous.
+    """
+    if len(raw)%16 or len(raw)>MAX_DIRECTORY:
+        raise ProtocolError('bad-directory')
+    entries=[]
+    seen=set()
+    counts=Counter()
+    for index,datatype,subtype,number,typeflags,flags,size,stamp in struct.iter_unpack('<HBBHBBII',raw):
+        if index in (0,0xfffd) or datatype!=128:
+            continue
+        counts[subtype]+=1
+        if subtype not in WATCH_FIT_TYPES:continue
+        if index in seen:raise ProtocolError('bad-directory')
+        seen.add(index)
+        entries.append((subtype,flags,(index,number,size,stamp)))
+    # Health Snapshot and daily/nightly files first. A problematic unrelated
+    # workout cannot prevent the already available health data from importing.
+    entries.sort(key=lambda e:(2 if e[0]==70 else 1 if e[0] in WATCH_WELLNESS_TYPES else 0,e[2][3],e[2][0]),reverse=True)
+    return entries,counts
 
 def catalog_summary(raw):
     """Report only aggregated type/subtype counts from the legacy directory."""
@@ -376,7 +407,22 @@ class Session:
         self.initialize()
         return self.wait_file_types()
 
-    def active_initialize(self):
+    def request_directory_filter(self,mode,seconds=4):
+        # Documented session-scoped directory selectors only. These never
+        # mark files uploaded, archived or erased.
+        if mode not in (0,1,3):raise ProtocolError('invalid')
+        self.trace(stage='directory-filter-request')
+        self.response_statuses.pop(DIRECTORY_FILTER,None)
+        self.send(DIRECTORY_FILTER,bytes([mode]))
+        self.wait_for(lambda:DIRECTORY_FILTER in self.response_statuses,seconds)
+        status=self.response_statuses.get(DIRECTORY_FILTER,-1)
+        self.trace(directory_filter_status=status)
+        return status
+
+    def request_all_files(self,seconds=4):
+        return self.request_directory_filter(0,seconds)
+
+    def active_initialize(self,require_types=True,select_all=True):
         if not self.active_sync:raise ProtocolError('invalid')
         self.initialize(query_types=False)
         self.trace(stage='sync-ready-request',sync_request_received=False)
@@ -402,13 +448,16 @@ class Session:
             self.wait_for(lambda:self.sync_signaled or self.gdi_status is not None or self.response_statuses.get(GDI_REQUEST,0)!=0,8)
             self.trace(gdi_request_status=self.response_statuses.get(GDI_REQUEST,-1))
             if not self.sync_signaled and self.gdi_status==1:self.wait_for(lambda:self.sync_signaled,4)
-        self.trace(stage='directory-filter-request',sync_request_received=self.sync_signaled)
-        # 0 = no filter. Read all exposed directory entries, not only pending.
-        self.send(DIRECTORY_FILTER,b'\x00')
-        self.wait_for(lambda:DIRECTORY_FILTER in self.response_statuses,8)
-        self.trace(directory_filter_status=self.response_statuses.get(DIRECTORY_FILTER,-1))
+        self.trace(sync_request_received=self.sync_signaled)
+        if select_all:self.request_all_files(seconds=8)
         self.query_file_types()
-        return self.wait_file_types()
+        # The watch's directory may be readable even if optional file-type
+        # metadata is absent. GPSMAP catalog/handshake diagnostics still
+        # demand the metadata by default.
+        if require_types:
+            return self.wait_file_types()
+        self.wait_for(lambda:self.file_types is not None,3)
+        return dict(self.file_types or {})
     def observe(self,seconds=60):
         """Keep the legitimate session subscribed, without faking sync/authorization."""
         deadline=time.monotonic()+seconds
@@ -434,7 +483,7 @@ class Session:
         check()
         self.trace(stage='observation-complete',seconds_remaining=0)
         return dict(observed_seconds=seconds,seconds_remaining=0)
-    def download(self,index,limit,expected=None):
+    def download(self,index,limit,expected=None,recover_directory=False):
         # Legacy file request: whole file, starting at offset 0; no compression.
         request=struct.pack('<HIBHI',index,0,1,0,0)
         if getattr(self.transport,'multilink',False):
@@ -445,9 +494,21 @@ class Session:
             kind,payload,compact=self.next(deadline)
             if kind==RESPONSE and len(payload)>=3 and int.from_bytes(payload[:2],'little')==DOWNLOAD:
                 if payload[2]!=0:
-                    raise ProtocolError('unsupported-protocol' if payload[2]==2 else 'download-rejected')
-                if len(payload)<8 or payload[3]!=0:
+                    if payload[2]==2:raise ProtocolError('unsupported-protocol')
+                    if payload[2]==1:raise FileRejected('download-rejected')
                     raise ProtocolError('download-rejected')
+                if len(payload)<4:
+                    raise ProtocolError('bad-frame')
+                download_status=payload[3]
+                if download_status:
+                    # An ACK can carry an explicit file-level refusal BEFORE
+                    # the transfer begins. Only known unavailable-file codes
+                    # are recoverable; never ignore CRC/length/protocol errors.
+                    if download_status in (1,2,3) and (index!=0 or recover_directory):
+                        raise FileRejected({1:'file-not-found',2:'file-not-readable',3:'file-not-ready'}[download_status])
+                    raise ProtocolError('download-rejected')
+                if len(payload)<8:
+                    raise ProtocolError('bad-frame')
                 size=int.from_bytes(payload[4:8],'little')
                 if size>limit or (expected is not None and size!=expected):
                     raise ProtocolError('bad-size')

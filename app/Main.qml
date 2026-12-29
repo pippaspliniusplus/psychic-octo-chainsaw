@@ -61,6 +61,8 @@ MainView {
     property var sportFilters: activityFilters()
     onDeChanged: filterName=""
     property var contentRows: buildRows()
+    ListModel { id: deviceRows }
+    onContentRowsChanged: if(page===2) Qt.callLater(syncDeviceRows)
     function t(en,ger) { return de ? ger : en }
     function present(x) { return x!==null && x!==undefined }
     function distance(m) { return (m/(imperial?1609.344:1000)).toFixed(2)+(imperial?" mi":" km") }
@@ -101,6 +103,10 @@ MainView {
             storage:t("Phone storage low","Zu wenig Speicherplatz"),error:t("Check MTP mode, cable and USB access","MTP-Modus, Kabel und USB-Zugriff prüfen"),
             damaged:t("Damaged or incomplete","Beschädigt oder unvollständig"),size:t("Invalid size","Ungültige Größe"),
             transfer:t("Incomplete transfer","Übertragung unvollständig"),unreadable:t("Unreadable","Nicht lesbar"),
+            "file-not-found":t("File no longer available","Datei nicht mehr verfügbar"),
+            "file-not-readable":t("Device refused file access","Gerät verweigert Dateizugriff"),
+            "file-not-ready":t("File not ready yet","Datei noch nicht bereit"),
+            "file-encrypted":t("Encrypted file not supported","Verschlüsselte Datei nicht unterstützt"),
             course:t("Course","Strecke"),workout:"Workout",unsupported:t("Unsupported FIT","FIT nicht unterstützt")}
         return messages[code] || code
     }
@@ -196,6 +202,12 @@ MainView {
             "missing-dependency":t("Python D-Bus / GLib missing","Python D-Bus / GLib fehlt"),
             "bluetooth-off":t("Bluetooth switched off","Bluetooth ausgeschaltet"),
             "no-watch":t("No paired Garmin watch found","Keine gekoppelte Garmin-Uhr gefunden"),
+            "no-files":t("No compatible FIT files returned","Keine kompatiblen FIT-Dateien empfangen"),
+            "no-files-imported":t("No files could be imported","Keine Dateien konnten importiert werden"),
+            "link-timeout":t("Bluetooth link timed out","Bluetooth-Verbindung abgelaufen"),
+            "link-lost":t("Bluetooth link lost","Bluetooth-Verbindung verloren"),
+            "link-properties-timeout":t("Bluetooth device properties unavailable","Bluetooth-Geräteeigenschaften nicht verfügbar"),
+            "registration-rejected":t("Garmin registration rejected","Garmin-Registrierung abgelehnt"),
             "ready":t("Choose a paired watch","Gekoppelte Uhr auswählen"),
             "connecting":t("Connecting over Bluetooth…","Bluetooth-Verbindung wird aufgebaut…"),
             "reading":t("Reading FIT directory…","FIT-Verzeichnis wird gelesen…"),
@@ -624,12 +636,72 @@ MainView {
         text+="\n"+t("Recorded range (systolic / diastolic)","Erfasste Spanne (systolisch / diastolisch)")+" "+scaleValue(z.min_systolic)+"–"+scaleValue(z.max_systolic)+" / "+scaleValue(z.min_diastolic)+"–"+scaleValue(z.max_diastolic)+" mmHg"
         return text
     }
+    function deviceGroup(name,group,gps) {
+        if(gps || group==="gps") return "gps"
+        if(group==="bpm" || group==="scale" || group==="watch") return group
+        name=String(name||"").toLowerCase()
+        if(/gpsmap/.test(name)) return "gps"
+        if(/index\s*bpm|blood\s*pressure/.test(name)) return "bpm"
+        if(/\bindex\b|\bscale\b/.test(name)) return "scale"
+        return "watch"
+    }
+    function reconcileDeviceRows(model,rows) {
+        var wanted={}
+        for(var i=0;i<rows.length;i++) wanted[rows[i].key]=true
+        for(i=model.count-1;i>=0;i--) if(!wanted[model.get(i).rowKey]) model.remove(i)
+        for(i=0;i<rows.length;i++) {
+            var row=rows[i], serialized=JSON.stringify(row), found=-1
+            for(var j=i;j<model.count;j++) if(model.get(j).rowKey===row.key) {found=j;break}
+            if(found<0) model.insert(i,{rowKey:row.key,rowJson:serialized})
+            else {
+                if(found!==i) model.move(found,i,1)
+                if(model.get(i).rowJson!==serialized) model.setProperty(i,"rowJson",serialized)
+            }
+        }
+    }
+    function syncDeviceRows() {
+        if(page!==2 || feed.moving) return
+        var unchanged=deviceRows.count===contentRows.length
+        if(unchanged) for(var k=0;k<contentRows.length;k++) if(deviceRows.get(k).rowJson!==JSON.stringify(contentRows[k])) {unchanged=false;break}
+        if(unchanged) return
+        var oldY=feed.contentY, atTop=oldY<=feed.originY+1, anchor="", offset=0
+        var wanted={}
+        for(var w=0;w<contentRows.length;w++) wanted[contentRows[w].key]=true
+        if(!atTop) {
+            // Stable visible row and offset, even when preceding action rows disappear.
+            for(var y=oldY;y<oldY+feed.height;y+=Math.max(1,u*2)) {
+                var item=feed.itemAt(feed.width/2,y)
+                if(item && item.entry && wanted[item.entry.key]) {anchor=item.entry.key;offset=oldY-item.y;break}
+            }
+        }
+        reconcileDeviceRows(deviceRows,contentRows)
+        if(anchor && !atTop) {
+            for(var i=0;i<deviceRows.count;i++) if(deviceRows.get(i).rowKey===anchor) {
+                feed.forceLayout()
+                feed.positionViewAtIndex(i,ListView.Beginning)
+                // PositionViewAtIndex may clamp near the bottom; use the actual
+                // delegate position when the runtime exposes itemAtIndex.
+                var placed=typeof feed.itemAtIndex==="function" ? feed.itemAtIndex(i) : null
+                var target=(placed?placed.y:feed.contentY)+offset
+                feed.contentY=Math.max(feed.originY,Math.min(feed.originY+Math.max(0,feed.contentHeight-feed.height),target))
+                break
+            }
+        }
+    }
     function buildRows() {
-        var list=[], d=dataSet, l=live, a=stats, i, r
-        function add(title,body,action,value,kind) {
-            list.push({heading:title,body:body||"",action:action||"",value:value,kind:kind||""})
+        var list=[], d=dataSet, l=live, a=stats, i, r, scope="", keys={}
+        function add(title,body,action,value,kind,stableKey) {
+            var row={heading:title,body:body||"",action:action||"",value:value,kind:kind||""}
+            if(page===2) {
+                var base=scope+"|"+(stableKey || (action?action+"|"+JSON.stringify(value):title))
+                var occurrence=keys[base]||0
+                keys[base]=occurrence+1
+                row.key=base+"|"+occurrence
+            }
+            list.push(row)
         }
         function section(title) { add(title,"","","","section") }
+        function deviceHeading(title) {scope=title; add(title,"","","","group")}
         function pdfControls(mode,anchor) {
             var service=info.report_export||{}, p=pdfFeedback.code?pdfFeedback:service
             var working=pdfRequesting || service.code==="queued" || service.code==="running" || p.code==="queued" || p.code==="running"
@@ -1204,10 +1276,137 @@ MainView {
                 }
             }
         } else if(page===2) {
-            section(t("HANDHELD GPS · GPX","HAND-GPS · GPX"))
             var gp=info.gpx||{}, gpBusy=gpxRequesting || gp.code==="queued" || gp.code==="running"
-            var gpReady=gp.online && l.id && l.transport==="mass" && l.code!=="reading" && l.code!=="importing" && !gpBusy
-            add(gp.model||"Garmin GPSMAP 66i",t("USB · tracks, routes and waypoints","USB · Tracks, Routen und Wegpunkte"),"","","hero")
+            var gb=info.gpx_ble||{}, gbActive=gpxBleRequesting || gb.code==="queued" || gb.code==="running"
+            var b=bluetooth, active=gbActive || !!b.pending || ["connecting","reading","importing","gpx-running"].indexOf(b.code)>=0
+            var usbGroup=deviceGroup(l.model,l.group)
+            function usbRows(group) {
+            var match=!!l.id && usbGroup===group
+            if(group==="watch" || match) add(match?(l.model||"Garmin USB"):"Garmin USB",message(match||!l.id?l.code:"waiting")+(match&&l.backend?"   ·   "+l.backend:""),"","","hero","usb-status-"+group)
+            if(match) {
+                add("USB "+l.bus+" / "+l.addr+"   ·   "+l.id.slice(0,6),(l.firmware?"Firmware "+l.firmware:"")+(present(l.space)?"   ·   "+l.space+" GiB "+t("free","frei"):""))
+                if(l.transport==="mass") add(t("USB Mass Storage","USB-Massenspeicher"),t("Read-only FIT import; MTP is not needed","FIT-Import ohne Schreibzugriff; MTP nicht nötig"))
+                if(l.code==="mass-mount-required" || l.code==="mass-mount-failed") add(t("Mount Garmin storage","Garmin-Speicher einhängen"),t("In the extracted ZIP run bash mount-garmin.sh; then Sync now.","Im entpackten ZIP bash mount-garmin.sh ausführen; danach synchronisieren."))
+                if(l.code==="importing" || l.code==="reading") {
+                    var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
+                    add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
+                }
+                else if(!gpBusy && !info.usb_pending) {
+                    add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
+                    add(t("Verify all files","Alle Dateien prüfen"),t("Read every file again","Alle Dateien erneut lesen"),"verify",l.id)
+                }
+                if(l.stable && !l.trusted) add(t("Trust this device","Diesem Gerät vertrauen"),t("Sync automatically on connection","Beim Anschließen automatisch synchronisieren"),"trust",l.id)
+                if(!l.stable) add(t("Manual sync only","Nur manueller Sync"),t("No stable serial number","Keine stabile Seriennummer"))
+            } else if(group==="watch") add(t("USB setup","USB-Einrichtung"),t("Install the helper from the ZIP. Connect one watch via OTG in data transfer mode.","Dienst aus dem ZIP installieren. Eine Uhr per OTG im Datenübertragungsmodus anschließen."))
+            if(match) for(var n=0;n<d.notes.length;n++) add("GarminDevice.xml",d.notes[n])
+            var trusted=(info.trusted||[]).filter(function(x){return deviceGroup(x.label)===group})
+            for(var j=0;j<trusted.length;j++) add(trusted[j].label,t("Remove trust","Vertrauen entfernen"),"forget",trusted[j].id)
+            var r=info.last||{}
+            if(r.finished && (r.group||"watch")===group) {
+                section(t("LAST IMPORT","LETZTER IMPORT"))
+                add(new Date(r.finished*1000).toLocaleString(),r.added+t(" new · "," neu · ")+r.skipped+t(" known · "," bekannt · ")+r.failed+t(" skipped"," übersprungen"))
+                if(present(r.wellness_added)) add(t("Imported content","Importierte Inhalte"),(r.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(r.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(r.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+(r.bpm_added?" · "+r.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
+                issues(r.issues||[])
+            }
+            }
+            function bluetoothRows(group) {
+            var devices=(b.devices||[]).filter(function(x){return deviceGroup(x.name,x.group,x.gps)===group})
+            var bl=info.ble_last||{}
+            var current=group===(b.group||deviceGroup(b.model)) && b.code!=="gpx-running"
+            var ownActive=active && current && !gbActive
+            if(group==="watch" || devices.length) add(current&&b.model?b.model:"Garmin Bluetooth",active&&!current?t("Another Bluetooth operation is running","Anderer Bluetooth-Vorgang läuft"):bleMessage(current?(b.code==="ready"&&!devices.length?"no-watch":b.code):(devices.length?"ready":"no-watch")),"","","hero","ble-status-"+group)
+            if(ownActive) add(t("Files processed","Dateien verarbeitet"),(b.count||0)+" / "+(b.total||0), "",
+                {count:b.count||0,total:b.total||0},"progress")
+            if(ownActive && present(b.snapshots_added))
+                add(t("New imports","Neue Importe"),(b.activities_added||0)+" "+t("activities","Aktivitäten")+" · "+(b.snapshots_added||0)+" "+t("snapshots","Snapshots")+" · "+(b.wellness_added||0)+" "+t("health files","Gesundheitsdateien")+(b.bpm_added?" · "+b.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
+            if(!devices.length && group==="watch") add(t("Bluetooth setup","Bluetooth-Einrichtung"),t("Put the watch in phone pairing mode and pair it in system Bluetooth settings. Install the helper from the ZIP.","Uhr in den Telefon-Kopplungsmodus versetzen und in den Bluetooth-Systemeinstellungen koppeln. Dienst aus dem ZIP installieren."))
+            if(!devices.length && group==="bpm") add(t("No paired blood pressure monitor","Kein gekoppeltes Blutdruckmessgerät"),t("Compatible Garmin file transfer only; physical support is unverified.","Nur kompatibler Garmin-Dateitransfer; Hardware nicht verifiziert."))
+            if(current && b.stage) add(t("Sync stage","Sync-Phase"),b.stage+(b.transport?" · "+b.transport:""),"","","","ble-stage-"+group)
+            if(group==="watch") {
+                var diag=ownActive?b:((bl.group||"watch")==="watch"?bl:{})
+                var attempts=diag.catalog_attempts||[], attemptLines=[]
+                for(var ci=0;ci<attempts.length;ci++) {
+                    var ca=attempts[ci], mode=!present(ca.filter)?t("Original","Original"):ca.filter===3?t("Pending","Ausstehend"):ca.filter===1?t("Default","Standard"):t("All","Alle")
+                    var prefix=(ca.session==="active"?t("Active","Aktiv"):t("Standard","Standard"))+" / "+mode
+                    if(present(ca.filter) && present(ca.status)) prefix+=" ["+(ca.status===0?"OK":ca.status===-1?t("no ACK","keine ACK"):String(ca.status))+"]"
+                    var line=prefix+": "+(ca.error?message(ca.error):present(ca.bytes)?ca.bytes+" B · "+ca.entries+" "+t("entries","Einträge")+" · "+ca.fit+" FIT · "+ca.supported+" "+t("supported","unterstützt"):t("Reading…","Lese…"))
+                    var pairs=ca.types||[], other=[]
+                    for(var pi=0;pi<pairs.length;pi++) if(pairs[pi].type!==128) other.push(pairs[pi].type+"/"+pairs[pi].subtype+"×"+pairs[pi].count)
+                    if(other.length) line+=" ("+t("other types","andere Typen")+": "+other.slice(0,6).join(", ")+(other.length>6?"…":"")+")"
+                    attemptLines.push(line)
+                }
+                if(attemptLines.length) {
+                    var last=attempts[attempts.length-1]
+                    var details="Helper "+(diag.helper_build||"?")+(last.protocol?" · GFDI "+last.protocol:"")+(present(last.advertised_count)?" · "+last.advertised_count+" "+t("advertised types","gemeldete Typen"):"")
+                    add(t("Watch directory attempts","Verzeichnisversuche der Uhr"),details+"\n"+attemptLines.join("\n"),"","","","ble-attempts-watch")
+                } else if(b.helper_build) add(t("Bluetooth helper","Bluetooth-Dienst"),b.helper_build,"","","","ble-attempts-watch")
+            }
+            if(!ownActive && bl.finished && (bl.group||"watch")===group) {
+                add(t("Last Bluetooth import","Letzter Bluetooth-Import"),bl.added+t(" new · "," neu · ")+bl.skipped+t(" known · "," bekannt · ")+bl.failed+t(" rejected"," abgelehnt")+(bl.error?" · "+bleMessage(bl.error):""))
+                var sleepCounts=(bl.catalog_types||[]).filter(function(x){return x.subtype===49})
+                var sleepNote=sleepCounts.length?" · "+(sleepCounts[0].added||0)+" "+t("new sleep files","neue Schlafdateien")+" · "+(sleepCounts[0].known||0)+" "+t("known sleep files","bekannte Schlafdateien"):""
+                if(present(bl.snapshots_added))
+                    add(t("Imported content","Importierte Inhalte"),(bl.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(bl.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(bl.snapshots_known||0)+" "+t("known snapshots","bekannte Snapshots")+" · "+(bl.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+" · "+(bl.wellness_known||0)+" "+t("known health files","bekannte Gesundheitsdateien")+(bl.bpm_added||bl.bpm_known?" · "+(bl.bpm_added||0)+" "+t("new BP files","neue Blutdruckdateien")+" · "+(bl.bpm_known||0)+" " +t("known BP files","bekannte Blutdruckdateien"):"")+sleepNote)
+            }
+            for(var j=0;j<devices.length;j++) {
+                var watch=devices[j]
+                add(watch.name,watch.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"),"","","","paired-"+watch.id)
+                if(!active) {
+                    add(t("Sync over Bluetooth","Per Bluetooth synchronisieren"),watch.active_default?watch.name+" · "+t("Active Garmin session; may answer a clock request","Aktive Garmin-Sitzung; kann eine Uhrzeitanfrage beantworten"):watch.name,"ble_sync",watch.id)
+                    add(t("Verify all Bluetooth files","Alle Bluetooth-Dateien prüfen"),watch.active_default?t("Re-read available files, including health data","Verfügbare Dateien einschließlich Gesundheitsdaten erneut lesen"):watch.name,"ble_verify",watch.id)
+                    if(group==="watch" && watch.active_default) add(t("Sync using standard session","Mit Standardsitzung synchronisieren"),t("Compatibility alternative if the active session fails","Kompatibilitätsalternative bei Fehlern der aktiven Sitzung"),"ble_standard",watch.id)
+                    else if(group==="watch") add(t("Sync health data (active session)","Gesundheitsdaten synchronisieren (aktive Sitzung)"),t("Experimental: try pending, default and all-file catalogs; retry the original session if empty. May answer a clock request.","Experimentell: ausstehende, Standard- und vollständige Kataloge versuchen; bei leerem Katalog Originalsitzung wiederholen. Kann eine Uhrzeitanfrage beantworten."),"ble_recovery",watch.id)
+                    if(b.auto!==watch.id) add(t("Enable automatic Bluetooth sync","Automatischen Bluetooth-Sync aktivieren"),t("Every 15 minutes while the phone is awake","Alle 15 Minuten bei aktivem Telefon"),"ble_auto",watch.id)
+                }
+            }
+            if(b.auto && (devices.some(function(x){return x.id===b.auto}) || (group==="watch" && !(b.devices||[]).some(function(x){return x.id===b.auto})))) add(t("Disable automatic Bluetooth sync","Automatischen Bluetooth-Sync deaktivieren"),t("Stops future automatic attempts","Stoppt zukünftige automatische Versuche"),"ble_stop_auto",true)
+            if(bl.finished && (bl.group||"watch")===group) {
+                if(bl.stage) add(t("Last sync stage","Letzte Sync-Phase"),bl.stage+(bl.transport?" · "+bl.transport:"")+(bl.dbus_error?" · "+bl.dbus_error:""))
+                if(bl.catalog_read || (!present(bl.catalog_read) && present(bl.total))) add(t("Available FIT files","Verfügbare FIT-Dateien"),String(bl.total)+" "+t("supported","unterstützt")+(present(bl.activity_files)?" · "+bl.activity_files+" "+t("activities","Aktivitäten"):"")+(present(bl.wellness_files)?" · "+bl.wellness_files+" "+t("daily health files","tägliche Gesundheitsdateien"):"")+(present(bl.snapshot_files)?" · "+bl.snapshot_files+" "+t("separate Health Snapshot files","separate Health-Snapshot-Dateien"):""))
+                if(group==="watch" && !(bl.catalog_attempts||[]).length && present(bl.directory_filter_status)) add(t("Full catalog request","Vollständigen Katalog anfordern"),bl.directory_filter_status===0?t("Accepted","Akzeptiert"):bl.directory_filter_status===-1?t("No response; using available catalog","Keine Antwort; verfügbarer Katalog wird verwendet"):t("Not accepted; using available catalog","Nicht akzeptiert; verfügbarer Katalog wird verwendet"))
+                if(group==="watch" && bl.catalog_read) {
+                    var names={4:t("Activities / possible snapshots","Aktivitäten / mögliche Snapshots"),14:t("Blood pressure","Blutdruck"),15:t("Monitoring","Monitoring"),28:t("Monitoring (A)","Monitoring (A)"),32:t("Monitoring (B)","Monitoring (B)"),44:t("Health metrics","Gesundheitsmetriken"),49:t("Sleep","Schlaf"),68:"HRV",70:"Health Snapshot"}
+                    var types=bl.catalog_types||[], lines=[]
+                    for(var k=0;k<types.length;k++) {
+                        var c=types[k]
+                        lines.push((names[c.subtype]||t("FIT type ","FIT-Typ ")+c.subtype)+" · "+c.available+" "+t("available","verfügbar")+(c.selected?" / "+c.added+" "+t("new","neu")+" / "+c.known+" "+t("known","bekannt")+" / "+c.failed+" "+t("rejected","abgelehnt"):" · "+t("not selected","nicht ausgewählt")))
+                    }
+                    if(lines.length) add(t("Watch file catalog","Dateikatalog der Uhr"),lines.join("\n"),"","","","ble-catalog-"+group)
+                    else add(t("Watch file catalog","Dateikatalog der Uhr"),t("No FIT entries in the returned directories. This does not mean data were deleted from the watch.","Keine FIT-Einträge in den erhaltenen Verzeichnissen. Das bedeutet nicht, dass Daten von der Uhr gelöscht wurden."),"","","","ble-catalog-"+group)
+                    if(!bl.wellness_files) add(t("Daily health files not exposed","Keine täglichen Gesundheitsdateien bereitgestellt"),t("The watch did not list supported daily health files. Try the active-session sync or USB.","Die Uhr listete keine unterstützten täglichen Gesundheitsdateien. Aktive Sitzung oder USB versuchen."))
+                    if(!bl.snapshots_added && !bl.snapshots_known) add(t("No Health Snapshot imported","Kein Health Snapshot importiert"),bl.snapshot_files?t("Snapshot files were listed but none could be imported. See rejected files below.","Snapshot-Dateien wurden gelistet, aber keine konnte importiert werden. Abgelehnte Dateien siehe unten."):t("No separate Snapshot file was listed; snapshots may also be stored as activities. Try the active-session sync or USB.","Keine separate Snapshot-Datei gelistet; Snapshots können auch als Aktivitäten vorliegen. Aktive Sitzung oder USB versuchen."))
+                }
+                issues(bl.issues||[])
+            }
+            }
+            deviceHeading(t("WATCHES","UHREN"))
+            section("USB")
+            usbRows("watch")
+            section(t("Bluetooth · experimental","Bluetooth · experimentell"))
+            bluetoothRows("watch")
+            add("Garmin Connect",t("Manual upload in browser; no automatic cloud upload.","Manueller Upload im Browser; kein automatischer Cloud-Upload."),"garmin_web")
+
+            deviceHeading(t("BLOOD PRESSURE DEVICES","BLUTDRUCKMESSGERÄTE"))
+            add("Garmin Index BPM",t("View and import blood pressure measurements","Blutdruckmesswerte anzeigen und importieren"),"bpm")
+            section("USB")
+            usbRows("bpm")
+            add(t("Local file import","Lokaler Dateiimport"),t("Import compatible blood pressure FIT or CSV files; direct USB sync is unverified.","Kompatible Blutdruck-FIT- oder CSV-Dateien importieren; direkter USB-Sync nicht verifiziert."),"bpm")
+            section(t("Bluetooth · experimental","Bluetooth · experimentell"))
+            bluetoothRows("bpm")
+
+            deviceHeading(t("SCALES","WAAGEN"))
+            add("Garmin Index / Index S2",t("View and import weight measurements","Gewichtsmesswerte anzeigen und importieren"),"scale")
+            section("USB")
+            add(t("Local file import","Lokaler Dateiimport"),t("Direct USB scale sync is not implemented. Import existing scale reports.","Direkter USB-Waagen-Sync nicht implementiert. Vorhandene Waagenberichte importieren."),"scale")
+            section("Bluetooth")
+            add(t("Direct Bluetooth scale sync unavailable","Direkter Bluetooth-Waagen-Sync nicht verfügbar"),t("Use existing reports. Direct Wi-Fi sync is also unavailable.","Vorhandene Berichte verwenden. Direkter WLAN-Sync ebenfalls nicht verfügbar."))
+
+            deviceHeading(t("HANDHELD GPS · GPX","HAND-GPS · GPX"))
+            section("USB")
+            usbRows("gps")
+            
+            var gpReady=gp.online && (usbGroup==="gps" || !l.model || l.model==="Garmin") && l.id && l.transport==="mass" && l.code!=="reading" && l.code!=="importing" && !gpBusy && !info.usb_pending
+            add("Garmin GPSMAP 66i",t("GPX tracks, routes and waypoints","GPX-Tracks, Routen und Wegpunkte"))
             if(!gp.online) add(t("GPX helper offline","GPX-Dienst offline"),t("Install the complete release ZIP.","Vollständiges Release-ZIP installieren."))
             else {
                 if(gpReady) add(t("Copy GPX files from Garmin","GPX-Dateien von Garmin kopieren"),t("Saves files to Downloads/openExpress-UT/GPX/FromDevice","Speichert Dateien in Downloads/openExpress-UT/GPX/FromDevice"),"gpx_pull",l.id)
@@ -1228,10 +1427,9 @@ MainView {
                     add(gf.name,confirm?t("Tap again to confirm upload to Garmin","Erneut antippen, um Upload auf Garmin zu bestätigen"):Math.ceil(gf.size/1024)+" KiB · "+t("Tap to send","Zum Senden antippen"),gpReady?(confirm?"gpx_send":"gpx_select"):"",{token:gf.token,key:key,device:l.id})
                 }
             }
-            section(t("GPSMAP BLUETOOTH · EXPERIMENTAL","GPSMAP BLUETOOTH · EXPERIMENTELL"))
-            var gb=info.gpx_ble||{}, gbActive=gpxBleRequesting || gb.code==="queued" || gb.code==="running"
+            section(t("Bluetooth · experimental","Bluetooth · experimentell"))
             var gbDevices=(bluetooth.devices||[]).filter(function(x){return x.gps})
-            var gbReady=gb.online && !gbActive && ["connecting","reading","importing","gpx-running"].indexOf(bluetooth.code)<0
+            var gbReady=gb.online && !active
             if(!gb.online) add(t("Bluetooth GPX helper offline","Bluetooth-GPX-Dienst offline"),t("Install the complete release ZIP.","Vollständiges Release-ZIP installieren."))
             else {
                 if(gbReady) add(t("Discover and pair GPSMAP","GPSMAP suchen und koppeln"),t("Enable pairing mode on the handheld. Select the live Bluetooth identity when it appears.","Kopplungsmodus am Handgerät aktivieren. Erkannte Bluetooth-Identität auswählen."),"gpx_ble_discover","")
@@ -1249,7 +1447,7 @@ MainView {
                         if(present(candidate.rssi)) desc+=" · "+candidate.rssi+" dBm"
                         if(candidate.gfdi) desc+=" · "+t("Garmin BLE service seen","Garmin-BLE-Dienst erkannt")
                         if(candidate.blocked) desc+=" · "+t("Blocked by system","Vom System blockiert")
-                        add((canPair?(liveImport?(candidate.paired?t("Import from ","Import von "):t("Pair and import from ","Koppeln und Import von ")):t("Pair ","Koppeln: ")):"")+identityLabel,desc,canPair?"gpx_ble_pair":"",{job:gb.id,device:candidate.id})
+                        add((canPair?(liveImport?(candidate.paired?t("Import from ","Import von "):t("Pair and import from ","Koppeln und Import von ")):t("Pair ","Koppeln: ")):"")+identityLabel,desc,canPair?"gpx_ble_pair":"",{job:gb.id,device:candidate.id},"","discovery-"+candidate.id)
                     }
                     if(scanning && !gpxBleRequesting) add(t("Finish discovery","Suche beenden"),"","gpx_ble_pair",{job:gb.id,device:"finish"})
                     if(scanning && gb.selection_error) add(gpxBleMessage(gb.selection_error))
@@ -1258,7 +1456,7 @@ MainView {
             }
             for(i=0;i<gbDevices.length;i++) {
                 var gps=gbDevices[i]
-                add(gps.name+(gps.identity_suffix?" · "+gps.identity_suffix:""),(gps.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"))+" · "+(gps.ftp?t("FTP advertised","FTP gemeldet"):t("FTP not advertised","FTP nicht gemeldet"))+" · "+(gps.gfdi?t("Garmin BLE service seen","Garmin-BLE-Dienst erkannt"):t("Garmin BLE service unconfirmed","Garmin-BLE-Dienst unbestätigt")))
+                add(gps.name+(gps.identity_suffix?" · "+gps.identity_suffix:""),(gps.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"))+" · "+(gps.ftp?t("FTP advertised","FTP gemeldet"):t("FTP not advertised","FTP nicht gemeldet"))+" · "+(gps.gfdi?t("Garmin BLE service seen","Garmin-BLE-Dienst erkannt"):t("Garmin BLE service unconfirmed","Garmin-BLE-Dienst unbestätigt")),"","","","gps-"+gps.id)
                 if(gbReady) {
                     add(t("Import original GPX over Bluetooth","Original-GPX per Bluetooth importieren"),t("Only if the device exposes standard FTP file transfer.","Nur bei Standard-FTP-Dateiübertragung des Geräts."),"gpx_ble_files",gps.id)
                     add(t("Import recorded tracks as GPX","Aufgezeichnete Tracks als GPX importieren"),t("Starts Garmin sync and converts compatible recorded FIT activities to GPX; may answer a clock request. Not original GPX.","Startet Garmin-Sync und konvertiert kompatible FIT-Aktivitäten zu GPX; kann Uhrzeitanfragen beantworten. Keine Original-GPX."),"gpx_ble_tracks",gps.id)
@@ -1348,7 +1546,7 @@ MainView {
                 if(gb.total!==undefined && (gb.mode==="tracks" || gb.mode==="discover-tracks")) details+="\n"+t("FIT activities in catalog","FIT-Aktivitäten im Katalog")+": "+gb.total
                 if(gb.catalog_bytes!==undefined) details+="\n"+t("Catalog bytes","Katalogbytes")+": "+gb.catalog_bytes
                 if(gb.dbus_error) details+="\n"+gb.dbus_error
-                add(gb.mode==="discover"?t("GPSMAP pairing details","GPSMAP-Kopplungsdetails"):t("Garmin handshake details","Garmin-Handshake-Details"),details)
+                add(gb.mode==="discover"?t("GPSMAP pairing details","GPSMAP-Kopplungsdetails"):t("Garmin handshake details","Garmin-Handshake-Details"),details,"","","","gps-diagnostics")
                 if(gb.notify_uuid) add(t("Notification characteristic","Benachrichtigungsmerkmal"),gb.notify_uuid)
                 if(gb.write_uuid) add(t("Data-write characteristic","Daten-Schreibmerkmal"),gb.write_uuid)
                 if(gb.received_message_ids && gb.received_message_ids.length) add(t("Received GFDI message IDs","Empfangene GFDI-Nachrichtentypen"),gb.received_message_ids.join(", "))
@@ -1364,64 +1562,6 @@ MainView {
                     add(t("Catalog type","Katalogtyp")+" "+ce.type+"/"+ce.subtype,ce.count+" "+t("entries","Einträge")+" · "+ce.readable+" "+t("readable without file encryption","ohne Dateiverschlüsselung lesbar"))
                 }
             }
-            section(t("HEALTH DEVICES","GESUNDHEITSGERÄTE"))
-            add("Garmin Index BPM",t("Local blood pressure imports · experimental Bluetooth","Lokale Blutdruckimporte · experimentelles Bluetooth"),"bpm")
-            section(t("WI-FI SCALES","WLAN-WAAGEN"))
-            add("Garmin Index / Index S2",t("Local measurement import · direct Wi-Fi sync unavailable","Lokaler Messwertimport · direkter WLAN-Sync nicht verfügbar"),"scale")
-            section(t("BLUETOOTH · EXPERIMENTAL","BLUETOOTH · EXPERIMENTELL"))
-            var b=bluetooth, devices=b.devices||[], active=gbActive || ["connecting","reading","importing","gpx-running"].indexOf(b.code)>=0
-            add(b.model||"Garmin Bluetooth",bleMessage(b.code), "", "", "hero")
-            if(active && !gbActive) add(t("Files processed","Dateien verarbeitet"),(b.count||0)+" / "+(b.total||0), "",
-                {count:b.count||0,total:b.total||0},"progress")
-            if(active && !gbActive && present(b.snapshots_added))
-                add(t("New imports","Neue Importe"),(b.activities_added||0)+" "+t("activities","Aktivitäten")+" · "+(b.snapshots_added||0)+" "+t("snapshots","Snapshots")+" · "+(b.wellness_added||0)+" "+t("health files","Gesundheitsdateien")+(b.bpm_added?" · "+b.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
-            if(!devices.length) add(t("Bluetooth setup","Bluetooth-Einrichtung"),t("Put the watch in phone pairing mode and pair it in system Bluetooth settings. Install the helper from the ZIP.","Uhr in den Telefon-Kopplungsmodus versetzen und in den Bluetooth-Systemeinstellungen koppeln. Dienst aus dem ZIP installieren."))
-            for(i=0;i<devices.length;i++) {
-                var watch=devices[i]
-                add(watch.name,watch.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"))
-                if(!active) {
-                    add(t("Sync over Bluetooth","Per Bluetooth synchronisieren"),watch.name,"ble_sync",watch.id)
-                    add(t("Verify all Bluetooth files","Alle Bluetooth-Dateien prüfen"),watch.name,"ble_verify",watch.id)
-                    if(b.auto!==watch.id) add(t("Enable automatic Bluetooth sync","Automatischen Bluetooth-Sync aktivieren"),t("Every 15 minutes while the phone is awake","Alle 15 Minuten bei aktivem Telefon"),"ble_auto",watch.id)
-                }
-            }
-            if(b.auto) add(t("Disable automatic Bluetooth sync","Automatischen Bluetooth-Sync deaktivieren"),t("Stops future automatic attempts","Stoppt zukünftige automatische Versuche"),"ble_stop_auto",true)
-            var bl=info.ble_last||{}
-            if(bl.finished) {
-                add(t("Last Bluetooth import","Letzter Bluetooth-Import"),bl.added+t(" new · "," neu · ")+bl.skipped+t(" known · "," bekannt · ")+bl.failed+t(" rejected"," abgelehnt")+(bl.error?" · "+bleMessage(bl.error):""))
-                if(present(bl.snapshots_added))
-                    add(t("Imported content","Importierte Inhalte"),(bl.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(bl.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(bl.snapshots_known||0)+" "+t("known snapshots","bekannte Snapshots")+" · "+(bl.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+" · "+(bl.wellness_known||0)+" "+t("known health files","bekannte Gesundheitsdateien")+(bl.bpm_added||bl.bpm_known?" · "+(bl.bpm_added||0)+" "+t("new BP files","neue Blutdruckdateien")+" · "+(bl.bpm_known||0)+" "+t("known BP files","bekannte Blutdruckdateien"):""))
-                issues(bl.issues||[])
-            }
-            add("Garmin Connect",t("Manual upload in browser; no automatic cloud upload.","Manueller Upload im Browser; kein automatischer Cloud-Upload."),"garmin_web")
-            section(t("USB / MASS STORAGE / MTP","USB / MASSENSPEICHER / MTP"))
-            add(l.model||"Garmin USB",message(l.code)+(l.backend?"   ·   "+l.backend:""),"","","hero")
-            if(l.id) {
-                add("USB "+l.bus+" / "+l.addr+"   ·   "+l.id.slice(0,6),(l.firmware?"Firmware "+l.firmware:"")+(present(l.space)?"   ·   "+l.space+" GiB "+t("free","frei"):""))
-                if(l.transport==="mass") add(t("USB Mass Storage","USB-Massenspeicher"),t("Read-only FIT import; MTP is not needed","FIT-Import ohne Schreibzugriff; MTP nicht nötig"))
-                if(l.code==="mass-mount-required" || l.code==="mass-mount-failed") add(t("Mount Garmin storage","Garmin-Speicher einhängen"),t("In the extracted ZIP run bash mount-garmin.sh; then Sync now.","Im entpackten ZIP bash mount-garmin.sh ausführen; danach synchronisieren."))
-                if(l.code==="importing" || l.code==="reading") {
-                    var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
-                    add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
-                }
-                else if(!gpBusy) {
-                    add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
-                    add(t("Verify all files","Alle Dateien prüfen"),t("Read every file again","Alle Dateien erneut lesen"),"verify",l.id)
-                }
-                if(l.stable && !l.trusted) add(t("Trust this watch","Dieser Uhr vertrauen"),t("Sync automatically on connection","Beim Anschließen automatisch synchronisieren"),"trust",l.id)
-                if(!l.stable) add(t("Manual sync only","Nur manueller Sync"),t("No stable serial number","Keine stabile Seriennummer"))
-            } else add(t("USB setup","USB-Einrichtung"),t("Install the helper from the ZIP. Connect one watch via OTG in data transfer mode.","Dienst aus dem ZIP installieren. Eine Uhr per OTG im Datenübertragungsmodus anschließen."))
-            for(i=0;i<d.notes.length;i++) add("GarminDevice.xml",d.notes[i])
-            section(t("TRUSTED DEVICES","VERTRAUTE GERÄTE"))
-            if(!info.trusted.length) add(t("No automatic imports","Keine automatischen Importe"))
-            for(i=0;i<info.trusted.length;i++) add(info.trusted[i].label,t("Remove trust","Vertrauen entfernen"),"forget",info.trusted[i].id)
-            r=info.last
-            if(r.finished) {
-                section(t("LAST IMPORT","LETZTER IMPORT"))
-                add(new Date(r.finished*1000).toLocaleString(),r.added+t(" new · "," neu · ")+r.skipped+t(" known · "," bekannt · ")+r.failed+t(" skipped"," übersprungen"))
-                if(present(r.wellness_added)) add(t("Imported content","Importierte Inhalte"),(r.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(r.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(r.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+(r.bpm_added?" · "+r.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
-                issues(r.issues)
-            }
         } else {
             section(t("PREFERENCES","EINSTELLUNGEN"))
             add(t("Language","Sprache"),de?"Deutsch":"English","de",!de)
@@ -1430,7 +1570,7 @@ MainView {
             section(t("STORAGE & DIAGNOSTICS","SPEICHER & DIAGNOSE"))
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
-            add("openExpress   /   0.31.0",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            add("openExpress   /   0.35.0",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
@@ -1542,7 +1682,7 @@ MainView {
             Item {
                 width: parent.width; height: 74*u
                 Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.31.0"; color:accent; font.pixelSize:13*u }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.35.0"; color:accent; font.pixelSize:13*u }
             }
             ListView {
                 id: feed
@@ -1551,12 +1691,13 @@ MainView {
                 height: visible ? parent.height-140*u : 0
                 clip:true
                 spacing:9*u
-                model: win.contentRows
+                model: win.page===2 ? deviceRows : win.contentRows
+                onMovementEnded: if(win.page===2) win.syncDeviceRows()
                 footer: Item {width:1;height:14*u}
                 delegate: Rectangle {
                     id: card
-                    property var entry: modelData
-                    property bool small: entry.kind==="section"
+                    property var entry: win.page===2 ? JSON.parse((typeof rowJson!=="undefined" && rowJson)||"{}") : (typeof modelData!=="undefined" ? modelData : {})
+                    property bool small: entry.kind==="section" || entry.kind==="group"
                     x:15*u
                     width: feed.width-30*u
                     height: labels.height+(small?13:29)*u
@@ -1569,13 +1710,13 @@ MainView {
                         width:parent.width-(entry.action?50:32)*u
                         spacing:5*u
                         Text {
-                            width:parent.width; text:entry.heading; visible:text.length>0; textFormat:Text.PlainText
+                            width:parent.width; text:entry.heading||""; visible:text.length>0; textFormat:Text.PlainText
                             color:small || entry.kind==="hero"?win.accent:win.ink
-                            font.pixelSize:(small?12:entry.kind==="hero"?24:16)*u
+                            font.pixelSize:(entry.kind==="group"?19:small?13:entry.kind==="hero"?24:16)*u
                             font.bold:true; wrapMode:Text.WrapAnywhere
                         }
                         Text {
-                            width:parent.width; text:entry.body; visible:text.length>0; textFormat:Text.PlainText
+                            width:parent.width; text:entry.body||""; visible:text.length>0; textFormat:Text.PlainText
                             color:win.muted; font.pixelSize:15*u; wrapMode:Text.Wrap
                         }
                         Loader {

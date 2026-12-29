@@ -32,7 +32,7 @@ fi
 cp --parents "${files[@]}" "$stage/"
 cd "$stage"
 git add -- "${files[@]}"
-git commit -m 'Add openExpress for Ubuntu Touch 0.31.0 source and regression tests'
+git commit -m 'Add openExpress for Ubuntu Touch 0.35.0 source and regression tests'
 bash build.sh
 if git remote get-url origin >/dev/null 2>&1; then
     git push origin HEAD

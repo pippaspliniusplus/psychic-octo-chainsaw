@@ -1,4 +1,4 @@
-# Garmin GPSMAP Bluetooth GPX import — 0.31.0 experimental
+# Garmin GPSMAP Bluetooth GPX import — 0.32.0 experimental
 
 USB GPX transfer from 0.22.0 is unchanged. Install the **complete ZIP**, because both the Click and the independently installed Bluetooth helper are updated.
 
@@ -352,3 +352,13 @@ rows and FIT activity count; an entry might not be a FIT activity. A live
 physical import remains unverified despite simulated tests covering same
 session transfer, selected identity waiting and no fallback to another
 address.
+
+
+## 0.32.0 Devices navigation and scrolling
+
+Open Devices → Handheld GPS → Bluetooth to find the same experimental
+operations. GPSMAP identities no longer appear as ordinary watch FIT-sync
+targets. The diagnostics rows are reconciled in place and the visible
+row/offset is retained across updates; updates to the visible list are
+deferred during a swipe. This is a UI change, not a new GPSMAP protocol
+or a verified fix for the handheld pairing screen.

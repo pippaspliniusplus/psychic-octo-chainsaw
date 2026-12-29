@@ -3,6 +3,7 @@ import hashlib
 import json
 import sqlite3
 import time
+import re
 from contextlib import contextmanager, closing
 from pathlib import Path
 import fit
@@ -31,6 +32,7 @@ CREATE INDEX IF NOT EXISTS manual_recorded ON manual_measurements(recorded);
 CREATE INDEX IF NOT EXISTS manual_kind_recorded ON manual_measurements(kind,recorded);
 CREATE TABLE IF NOT EXISTS transfers(device TEXT, source TEXT, signature TEXT,
  digest TEXT, imported REAL, PRIMARY KEY(device, source));
+CREATE TABLE IF NOT EXISTS wellness_updates(digest TEXT PRIMARY KEY, refreshed INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, label TEXT, trusted INTEGER DEFAULT 0);
 """
 
@@ -48,6 +50,20 @@ def get(db,key,default=None):
 
 def put(db,key,value):
     db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(key,json.dumps(value)))
+
+def device_group(name='',gps=False):
+    """Classify Garmin hardware without requiring or changing its bond."""
+    model=str(name or '').casefold()
+    if gps or 'gpsmap' in model:
+        return 'gps'
+    if re.search(r'index\s*bpm|blood\s*pressure', model):
+        return 'bpm'
+    if re.search(r'\bindex\b|\bscale\b', model):
+        return 'scale'
+    return 'watch'
+
+def fit_sync_device(device):
+    return not device.get('gps') and (device.get('group') or device_group(device.get('model_name') or device.get('name'))) in ('watch','bpm')
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()

@@ -17,7 +17,7 @@ import manual
 import report_export
 import gpx
 import xmldevice
-from oecommon import DATA,LIMIT,STALE,database,get,put,digest,validate,read,reason
+from oecommon import DATA,LIMIT,STALE,database,get,put,digest,validate,read,reason,fit_sync_device
 
 INBOX=DATA/'inbox'
 
@@ -419,6 +419,7 @@ def current_cache_path(path,signature):
 
 def cached_wellness(db,first,end):
     files=[];seen=set()
+    ranks=dict(db.execute('SELECT digest,refreshed FROM wellness_updates'))
     records=db.execute('SELECT w.path,w.signature,w.content FROM wellness_cache w JOIN cache c ON c.path=w.path AND c.signature=w.signature WHERE w.first_stamp<? AND w.last_stamp>=?',(end,first))
     for path,signature,raw in records:
         if not current_cache_path(path,signature):
@@ -426,6 +427,7 @@ def cached_wellness(db,first,end):
         try:
             f=json.loads(raw)
             if f['id'] not in seen:
+                f['revision_order']=ranks.get(f['id'],0)
                 seen.add(f['id']);files.append(f)
         except (ValueError,KeyError):
             continue
@@ -571,7 +573,8 @@ def state():
         if time.time()-ble.get('heartbeat',0)>STALE:
             ble={'code':'helper-offline','devices':[],'auto':get(db,'ble_auto')}
         ble.pop('heartbeat',None)
-        return dict(live=live,ble=ble,ble_last=get(db,'ble_last',{}),export_last=get(db,'export_last',{}),report_export=report_export.status(db),gpx=gpx.status(db),gpx_ble=gpx.ble_status(db),prefs=get(db,'prefs',{}),
+        ble['pending']=bool(get(db,'ble_request'))
+        return dict(live=live,usb_pending=bool(get(db,'request')),ble=ble,ble_last=get(db,'ble_last',{}),export_last=get(db,'export_last',{}),report_export=report_export.status(db),gpx=gpx.status(db),gpx_ble=gpx.ble_status(db),prefs=get(db,'prefs',{}),
                     trusted=[dict(id=i,label=l) for i,l in db.execute('SELECT id,label FROM devices WHERE trusted=1')],
                     free=round(shutil.disk_usage(DATA).free/2**30,2),
                     revision=get(db,'revision',0),last=get(db,'last',{}))
@@ -591,19 +594,19 @@ def change(key,value):
                 return False
             put(db,'export_last',{'id':value,'code':'export-pending'})
             put(db,'export_request',[value,time.time()])
-        elif key in ('ble_sync','ble_verify','ble_auto','ble_stop_auto'):
+        elif key in ('ble_sync','ble_verify','ble_recovery','ble_standard','ble_auto','ble_stop_auto'):
             if key=='ble_stop_auto':
                 put(db,'ble_auto',None)
                 return True
             ble=get(db,'ble_live',{})
-            if time.time()-ble.get('heartbeat',0)>STALE or value not in [d.get('id') for d in ble.get('devices',[])]:
+            if time.time()-ble.get('heartbeat',0)>STALE or value not in [d.get('id') for d in ble.get('devices',[]) if fit_sync_device(d)]:
                 return False
             if key=='ble_auto':
                 put(db,'ble_auto',value)
             else:
                 if ble.get('code') in gpx.BLE_BUSY or get(db,'gpx_ble_last',{}).get('code') in gpx.ACTIVE or get(db,'ble_request'):
                     return False
-                put(db,'ble_request',[value,'verify' if key=='ble_verify' else 'sync',time.time()])
+                put(db,'ble_request',[value,{'ble_verify':'verify','ble_recovery':'recovery','ble_standard':'standard'}.get(key,'sync'),time.time()])
         elif key=='forget':
             db.execute('UPDATE devices SET trusted=0 WHERE id=?',(value,))
         else:
@@ -613,7 +616,7 @@ def change(key,value):
             if key=='trust' and live.get('stable'):
                 db.execute('UPDATE devices SET trusted=1 WHERE id=?',(value,))
             elif key in ('sync','verify'):
-                if get(db,'gpx_last',{}).get('code') in gpx.ACTIVE:return False
+                if get(db,'gpx_last',{}).get('code') in gpx.ACTIVE or live.get('code') in ('reading','importing') or get(db,'request'):return False
                 put(db,'request',[value,key])
             else:
                 return False

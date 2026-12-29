@@ -13,7 +13,7 @@ from urllib.parse import unquote
 from direct import connect, Entry
 import mass
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from oecommon import import_target,DATA,LIMIT,database,digest,get,put,read,reason,validate
+from oecommon import import_target,DATA,LIMIT,database,digest,get,put,read,reason,validate,device_group
 import xmldevice
 import gpx
 import gpx_usb
@@ -98,7 +98,7 @@ def progress(**fields):
         state.update(fields,progress=time.time())
         put(db,'live',state)
 
-def ingest(groups,fetch,identity='',force=False):
+def ingest(groups,fetch,identity='',force=False,model=''):
     entries=[e for group in groups for e in group if e.name.lower().endswith('.fit')]
     added=failed=skipped=0
     activities_added=snapshots_added=wellness_added=bpm_added=0
@@ -159,7 +159,7 @@ def ingest(groups,fetch,identity='',force=False):
             put(db,'revision',str(time.time_ns()))
             db.commit()
         result=dict(added=added,failed=failed,skipped=skipped,issues=issues,activities_added=activities_added,snapshots_added=snapshots_added,wellness_added=wellness_added,bpm_added=bpm_added,
-                    total=len(entries),count=len(entries),finished=int(time.time()))
+                    total=len(entries),count=len(entries),finished=int(time.time()),group=device_group(model),model=model)
         put(db,'last',result)
     progress(code='done',phase='complete',**result)
     return added,failed
@@ -176,7 +176,7 @@ def worker(identity,force):
         progress(backend=backend,**meta)
         if not groups:
             raise RuntimeError('folder')
-        ingest(groups,fetch,identity if d['stable'] else '',force)
+        ingest(groups,fetch,identity if d['stable'] else '',force,meta['model'])
     if d.get('transport')=='mass':
         progress(backend='Mass storage',phase='detecting')
         usb=mass.usb_device(bus,addr)

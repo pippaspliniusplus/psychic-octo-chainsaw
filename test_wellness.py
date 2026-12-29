@@ -122,6 +122,131 @@ class DailyTests(unittest.TestCase):
         self.assertEqual((r['total'],r['added'],r['wellness_added'],r['activities_added'],r['snapshots_added'],r['failed']),(6,6,4,1,1,0))
         r=ble.run_sync(FakeBlueZ(peer()),'watch',{},False)
         self.assertEqual((r['added'],r['wellness_known'],r['skipped']),(0,4,6))
+    def test_full_catalog_sleep_and_snapshot_end_to_end(self):
+        from test_health import dated_fit
+        end=int(dt.datetime(2026,1,2,7,tzinfo=dt.timezone.utc).timestamp())-E
+        start=end-8*3600
+        summary=msg(411,[(10,0x86,u32(start)),(8,0x86,u32(end)),(0,2,u8(83))])
+        files=[(4,make_fit(4,session(1))), (49,dated_fit(49,end,summary,stage(start,2),stage(start+3600,3))),
+               (70,healthfile()),(32,dated_fit(32,end,heart(end,73))), (99,b'unknown')]
+        entries=[struct.pack('<HBBHBBII',i+1,128,k,43+i,0,128,len(raw),end+i) for i,(k,raw) in enumerate(files)]
+        class FilterPeer(Peer):
+            def send(self,data):
+                super().send(data)
+                kind,body,_=self.sent[-1]
+                if kind==gfdi.DIRECTORY_FILTER:
+                    self.assert_filter=body==b'\x00'
+                    self.files[0]=b''.join(entries) if body==b'\x00' else b''
+                    self.push(gfdi.RESPONSE,struct.pack('<HB',gfdi.DIRECTORY_FILTER,0))
+        p=FilterPeer()
+        p.files={i+1:raw for i,(_,raw) in enumerate(files)}
+        p.files[0]=entries[0]
+        r=ble.run_sync(FakeBlueZ(p),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertTrue(p.assert_filter)
+        self.assertEqual((r['directory_filter_status'],r['catalog_read'],r['total'],r['added'],r['snapshot_files'],r['wellness_files']),(0,True,4,4,1,2))
+        self.assertEqual([struct.unpack_from('<H',x[1])[0] for x in p.sent if x[0]==gfdi.DOWNLOAD],[0,1,0,0,3,4,2])
+        self.assertEqual(next(row for row in r['catalog_types'] if row['subtype']==99)['selected'],0)
+        self.assertEqual(len(mobile.scan()['snapshots']),1)
+        daily=mobile.daily_health('2026-01-02')
+        self.assertEqual(daily['sleep'][0]['score'],83)
+        self.assertEqual(metrics(daily)['heart_rate']['measured']['latest'],73)
+    def test_pending_filter_recovers_health_after_zero_byte_catalog(self):
+        class PendingPeer(Peer):
+            def send(self,data):
+                super().send(data)
+                kind,body,_=self.sent[-1]
+                if kind==gfdi.DIRECTORY_FILTER:
+                    if body==b'\x03':self.files[0]=catalog
+                    self.push(gfdi.RESPONSE,struct.pack('<HB',gfdi.DIRECTORY_FILTER,0))
+        files=[(49,make_fit(49,stage(T,2),stage(T+60,3))),(70,healthfile()),(32,monitoring())]
+        catalog=b''.join(struct.pack('<HBBHBBII',i+1,128,k,43+i,0,128,len(raw),T) for i,(k,raw) in enumerate(files))
+        p=PendingPeer();p.files={0:b'',**{i+1:raw for i,(_,raw) in enumerate(files)}} 
+        r=ble.run_sync(FakeBlueZ(p),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertEqual((r['added'],r['wellness_added'],r['snapshots_added'],r['error']),(3,2,1,None))
+        self.assertEqual([a['filter'] for a in r['catalog_attempts']],[None,3])
+        self.assertEqual(r['catalog_attempts'][0]['bytes'],0)
+        self.assertEqual(r['catalog_attempts'][1]['supported'],3)
+        self.assertEqual(len(mobile.scan()['snapshots']),1)
+    def test_instinct_default_active_pending_matches_observed_catalog(self):
+        from test_health import dated_fit
+        end=int(dt.datetime(2026,1,2,7,tzinfo=dt.timezone.utc).timestamp())-E
+        start=end-8*3600
+        summary=msg(411,[(10,0x86,u32(start)),(8,0x86,u32(end)),(0,2,u8(83))])
+        supported=[(49,dated_fit(49,end,summary,stage(start,2),stage(start+3600,3))),
+                   (70,healthfile()),(32,dated_fit(32,end,heart(end,73)))]
+        supported.extend((32,dated_fit(32,end-i*86400,heart(end-i*86400,60+i))) for i in range(1,12))
+        # Match the user's observed *counts*, not their private measurements:
+        # 14 supported FIT + 4 unsupported FIT + 1 non-FIT = 304 bytes.
+        records=[(128,k,raw) for k,raw in supported]+[(128,k,b'unsupported') for k in (2,5,6,99)]+[(1,0,b'other')]
+        catalog=b''.join(struct.pack('<HBBHBBII',i+1,typ,k,43+i,0,128,len(raw),end+i) for i,(typ,k,raw) in enumerate(records))
+        class ActivePendingPeer(Peer):
+            def __init__(self):
+                super().__init__()
+                self.active=False
+                self.files={0:bytes(32),**{i+1:raw for i,(_,_,raw) in enumerate(records)}}
+            def send(self,data):
+                super().send(data)
+                kind,body,_=self.sent[-1]
+                if kind==gfdi.SYSTEM_EVENT:
+                    self.active=True
+                    self.push(gfdi.RESPONSE,struct.pack('<HB',gfdi.SYSTEM_EVENT,0))
+                    self.push(gfdi.SYNCHRONIZATION,b'')
+                elif kind==gfdi.DIRECTORY_FILTER:
+                    self.files[0]=catalog if self.active and body==b'\x03' else bytes(32)
+                    self.push(gfdi.RESPONSE,struct.pack('<HB',gfdi.DIRECTORY_FILTER,0))
+                elif kind==5031:
+                    self.push(gfdi.RESPONSE,struct.pack('<HB',5031,0)+b'\0')
+        device=dict(name='Renamed watch',model_name='Instinct 2S Solar')
+        for force,expected_new in ((False,14),(False,0),(True,0)):
+            p=ActivePendingPeer()
+            r=ble.run_sync(FakeBlueZ(p),'watch',device,force)
+            self.assertTrue(p.active)
+            self.assertEqual((r['preferred_session'],r['recovery'],r['total'],r['added'],r['failed'],r['error']),('active',False,14,expected_new,0,None))
+            self.assertEqual(len(r['catalog_attempts']),1)
+            a=r['catalog_attempts'][0]
+            self.assertEqual((a['session'],a['filter'],a['status'],a['bytes'],a['entries'],a['fit'],a['supported']),('active',3,0,304,19,18,14))
+            requested=[struct.unpack_from('<H',x[1])[0] for x in p.sent if x[0]==gfdi.DOWNLOAD]
+            self.assertEqual(len(requested),15 if force or expected_new else 1)
+            report=mobile.scan()
+            self.assertEqual((report['wellness_count'],len(report['snapshots'])),(13,1))
+            self.assertEqual(mobile.daily_health('2026-01-02')['sleep'][0]['score'],83)
+            self.assertEqual(metrics(mobile.daily_health('2026-01-02'))['heart_rate']['measured']['latest'],73)
+    def test_health_file_not_ready_does_not_abort_or_skip_other_health(self):
+        class RejectingPeer(Peer):
+            def send(self,data):
+                messages=list(gfdi.Decoder().feed(data))
+                if messages and messages[0][0]==gfdi.DOWNLOAD and struct.unpack_from('<H',messages[0][1])[0]==1:
+                    self.sent.extend(messages)
+                    self.push(gfdi.RESPONSE,struct.pack('<HBBI',gfdi.DOWNLOAD,0,3,0))
+                else:super().send(data)
+        files=[(70,healthfile()),(32,monitoring()),(4,make_fit(4,session(1)))]
+        p=RejectingPeer()
+        p.files={i+1:raw for i,(_,raw) in enumerate(files)}
+        p.files[0]=b''.join(struct.pack('<HBBHBBII',i+1,128,k,43+i,0,128,len(raw),T) for i,(k,raw) in enumerate(files))
+        r=ble.run_sync(FakeBlueZ(p),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertEqual((r['added'],r['failed'],r['wellness_added'],r['activities_added'],r['error']),(2,1,1,1,None))
+        self.assertEqual(r['issues'],[dict(file='FIT #1',code='file-not-ready')])
+        self.assertEqual(r['directory_filter_status'],-1)
+    def test_recent_wellness_same_metadata_recheck_and_revision_order(self):
+        from test_health import dated_fit
+        t=int(time.time())-E-3600
+        candidates=[(v,dated_fit(32,t,heart(t,v))) for v in (61,79)]
+        # Deliberately make the newer digest sort *before* the former digest.
+        candidates.sort(key=lambda pair:oecommon.digest(pair[1]),reverse=True)
+        def peer(raw,size=None):
+            p=Peer()
+            p.files={1:raw,0:struct.pack('<HBBHBBII',1,128,32,43,0,128,len(raw) if size is None else size,t)}
+            return p
+        day=wellness.day_key(t+E)
+        for value,raw in candidates:
+            r=ble.run_sync(FakeBlueZ(peer(raw)),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+            self.assertEqual((r['added'],r['failed']),(1,0))
+            mobile.scan()
+            self.assertEqual(metrics(mobile.daily_health(day))['heart_rate']['measured']['latest'],value)
+        value,raw=candidates[-1]
+        r=ble.run_sync(FakeBlueZ(peer(raw,len(raw)-5)),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertEqual((r['wellness_known'],r['failed']),(1,0))
+        self.assertEqual(mobile.scan()['wellness_count'],2)
     def test_creation_date_does_not_move_daily_measurements(self):
         from test_health import dated_fit
         p=mobile.INBOX/'monitoring.fit'

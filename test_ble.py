@@ -117,7 +117,8 @@ class ProtocolTests(unittest.TestCase):
         peer=Peer()
         r=ble.run_sync(FakeBlueZ(peer),'key',device,False)
         self.assertEqual((r['added'],r['skipped']),(0,1))
-        self.assertEqual(len([x for x in peer.sent if x[0]==DOWNLOAD]),1)
+        self.assertEqual(len([x for x in peer.sent if x[0]==DOWNLOAD and struct.unpack_from('<H',x[1])[0]!=0]),0)
+        self.assertEqual(len([x for x in peer.sent if x[0]==DOWNLOAD]),3)
         r=ble.run_sync(FakeBlueZ(Peer()),'key',device,True)
         self.assertEqual(r['skipped'],1)
         (mobile.INBOX/(digest(sample)+'.fit')).unlink()
@@ -142,6 +143,174 @@ class ProtocolTests(unittest.TestCase):
             put(db,'ble_live',dict(code='reading',heartbeat=time.time()-60,devices=[dict(id='x')]))
         self.assertFalse(mobile.change('ble_sync','x'))
         self.assertEqual(mobile.state()['ble']['code'],'helper-offline')
+    def test_fit_requests_are_isolated_from_gps_and_scale(self):
+        devices=[dict(id='watch',name='Instinct 2S Solar',group='watch'),
+                 dict(id='gps1',name='GPSMAP 66i',gps=True),
+                 dict(id='gps2',name='GPSMAP 66i',gps=True),
+                 dict(id='scale',name='Index S2',group='scale'),
+                 dict(id='bp',name='Index BPM',group='bpm')]
+        with database() as db:
+            put(db,'ble_live',dict(code='ready',heartbeat=time.time(),devices=devices))
+        for target in ('gps1','gps2','scale'):
+            for action in ('ble_sync','ble_verify','ble_auto','ble_recovery','ble_standard'):
+                self.assertFalse(mobile.change(action,target))
+        self.assertTrue(mobile.change('ble_recovery','watch'))
+        self.assertTrue(mobile.state()['ble']['pending'])
+        self.assertFalse(mobile.change('ble_sync','watch'))
+        self.assertFalse(mobile.request_gpx_ble('tracks','gps1')['ok'])
+        with database() as db:
+            self.assertEqual(ble.get(db,'ble_request')[:2],['watch','recovery'])
+            put(db,'ble_request',None)
+        self.assertTrue(mobile.request_gpx_ble('tracks','gps1')['ok'])
+        self.assertFalse(mobile.change('ble_sync','watch'))
+        self.assertFalse(mobile.change('ble_recovery','watch'))
+
+    def test_active_default_is_model_specific_and_standard_override_queues(self):
+        target=dict(id='watch',name='My Garmin',model_name='instinct 2s solar',connected=False)
+        self.assertTrue(ble.prefer_active_watch(target))
+        self.assertTrue(ble.prefer_active_watch(dict(name='Garmin Instinct® 2S Solar')))
+        self.assertTrue(ble.device_view('watch',target)['active_default'])
+        for d in (dict(name='Instinct 2'),dict(name='Instinct 2 Solar'),dict(name='Forerunner 255'),
+                  dict(name='Instinct 2S Solar',group='bpm'),dict(name='Instinct 2S Solar',gps=True),
+                  dict(name='Instinct 2S Solar',model_name='unrelated watch')):
+            self.assertFalse(ble.prefer_active_watch(d))
+        with database() as db:
+            put(db,'ble_live',dict(code='ready',heartbeat=time.time(),devices=[ble.device_view('watch',target)]))
+        self.assertTrue(mobile.change('ble_standard','watch'))
+        self.assertFalse(mobile.change('ble_sync','watch'))
+        with database() as db:
+            self.assertEqual(ble.get(db,'ble_request')[:2],['watch','standard'])
+            put(db,'ble_request',None)
+        self.assertTrue(mobile.change('ble_auto','watch'))
+        self.assertTrue(mobile.change('ble_verify','watch'))
+        with database() as db:
+            self.assertEqual(ble.get(db,'ble_auto'),'watch')
+            self.assertEqual(ble.get(db,'ble_request')[:2],['watch','verify'])
+    def test_watch_empty_catalog_is_not_success(self):
+        p=Peer()
+        p.files[0]=bytes(16)
+        r=ble.run_sync(FakeBlueZ(p),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertEqual(r['error'],'no-files')
+        self.assertEqual(r['activity_files'],0)
+        self.assertEqual(r['stage'],'directory-download')
+
+    def test_watch_recovers_from_one_unavailable_file(self):
+        class RejectingPeer(Peer):
+            def send(self,data):
+                # Decode a complete outgoing frame and consume an explicit
+                # generic rejection for index 2; serve remaining valid files.
+                messages=list(Decoder().feed(data))
+                if messages and messages[0][0]==DOWNLOAD and struct.unpack_from('<H',messages[0][1])[0]==2:
+                    self.sent.extend(messages)
+                    self.push(RESPONSE,struct.pack('<HB',DOWNLOAD,1))
+                else:super().send(data)
+        p=RejectingPeer()
+        p.files[0]=bytes(16)+struct.pack('<HBBHBBII',2,128,4,43,0,128,len(sample),200)+struct.pack('<HBBHBBII',1,128,4,44,0,128,len(sample),100)
+        r=ble.run_sync(FakeBlueZ(p),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertEqual((r['added'],r['failed'],r['count'],r['error']),(1,1,2,None))
+        self.assertEqual(r['issues'],[dict(file='FIT #2',code='download-rejected')])
+        self.assertEqual(r['activity_files'],2)
+        self.assertEqual(len(mobile.scan()['rows']),1)
+
+    def test_watch_active_recovery_imports_fit_and_deduplicates(self):
+        class ActivePeer(Peer):
+            def send(self,data):
+                super().send(data)
+                kind,body,_=self.sent[-1]
+                if kind==5030:
+                    self.push(RESPONSE,struct.pack('<HB',5030,0))
+                    self.push(5037,b'')
+                elif kind==5007:
+                    self.push(RESPONSE,struct.pack('<HB',5007,0))
+                elif kind==5031:
+                    self.push(RESPONSE,struct.pack('<HB',5031,0)+b'\0')
+        device=dict(name='Instinct 2S Solar')
+        for expected in (1,0):
+            p=ActivePeer()
+            r=ble.run_sync(FakeBlueZ(p),'watch',device,False,recovery=True)
+            self.assertEqual((r['added'],r['error']),(expected,None))
+            self.assertTrue(r['recovery'])
+            self.assertIn((5030,b'\x08\x00',None),p.sent)
+            self.assertIn((5007,b'\0',None),p.sent)
+            self.assertEqual(r['activity_files'],1)
+        self.assertEqual(len(mobile.scan()['rows']),1)
+
+    def test_watch_original_catalog_survives_empty_filtered_catalogs(self):
+        class EmptyFilteredPeer(Peer):
+            def send(self,data):
+                super().send(data)
+                kind,body,_=self.sent[-1]
+                if kind==DIRECTORY_FILTER:
+                    self.files[0]=bytes(16) if body==b'\x00' else b''
+                    self.push(RESPONSE,struct.pack('<HB',DIRECTORY_FILTER,0))
+        p=EmptyFilteredPeer()
+        r=ble.run_sync(FakeBlueZ(p),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertEqual((r['added'],r['failed'],r['error']),(1,0,None))
+        self.assertEqual([x['filter'] for x in r['catalog_attempts']],[None,3,0])
+        self.assertEqual([x['bytes'] for x in r['catalog_attempts']],[32,0,16])
+        self.assertEqual([x['supported'] for x in r['catalog_attempts']],[1,0,0])
+        self.assertEqual(r['catalog_attempts'][-1]['reserved'],1)
+        requests=[struct.unpack_from('<H',x[1])[0] for x in p.sent if x[0]==DOWNLOAD]
+        self.assertEqual(requests,[0,1,0,0])
+        self.assertEqual(r['preferred_session'],'standard')
+        self.assertFalse(any(x[0]==SYSTEM_EVENT for x in p.sent))
+    def test_watch_empty_active_retries_original_session(self):
+        class ActiveEmptyPeer(Peer):
+            def send(self,data):
+                super().send(data)
+                kind,body,_=self.sent[-1]
+                if kind==SYSTEM_EVENT:
+                    self.push(RESPONSE,struct.pack('<HB',SYSTEM_EVENT,0))
+                    self.push(SYNCHRONIZATION,b'')
+                elif kind==DIRECTORY_FILTER:
+                    self.files[0]=b''
+                    self.push(RESPONSE,struct.pack('<HB',DIRECTORY_FILTER,0))
+                elif kind==5031:
+                    self.push(RESPONSE,struct.pack('<HB',5031,0)+b'\0')
+        peers=[ActiveEmptyPeer(),Peer()]
+        class SequenceBlueZ:
+            def __init__(self):self.connected=0
+            @contextmanager
+            def connect(self,device,tick,**kwargs):
+                p=peers[self.connected]
+                self.connected+=1
+                yield p
+        b=SequenceBlueZ()
+        r=ble.run_sync(b,'watch',dict(name='Instinct 2S Solar'),False)
+        self.assertEqual(r['preferred_session'],'active')
+        self.assertFalse(r['recovery'])
+        self.assertEqual((b.connected,r['added'],r['error']),(2,1,None))
+        self.assertEqual([(a['session'],a['filter'],a['supported']) for a in r['catalog_attempts']],
+                         [('active',3,0),('active',1,0),('active',0,0),('standard',None,1)])
+        self.assertFalse(any(x[0]==DIRECTORY_FILTER for x in peers[1].sent))
+    def test_watch_catalog_diagnostics_non_fit_and_unknown(self):
+        p=Peer()
+        p.files[0]=bytes(16)+struct.pack('<HBBHBBII',1,12,7,43,0,128,40,111)+struct.pack('<HBBHBBII',2,128,99,44,0,128,30,112)
+        r=ble.run_sync(FakeBlueZ(p),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertEqual((r['error'],r['total']),('no-files',0))
+        self.assertEqual(len(r['catalog_attempts']),3)
+        a=r['catalog_attempts'][0]
+        self.assertEqual((a['bytes'],a['entries'],a['fit'],a['supported']),(48,2,1,0))
+        self.assertEqual(a['types'],[dict(type=12,subtype=7,count=1),dict(type=128,subtype=99,count=1)])
+        self.assertEqual(r['catalog_types'],[dict(subtype=99,available=1,selected=0,added=0,known=0,failed=0)])
+        self.assertEqual([struct.unpack_from('<H',x[1])[0] for x in p.sent if x[0]==DOWNLOAD],[0,0,0])
+    def test_watch_directory_not_ready_tries_pending_filter(self):
+        class DirectoryNotReadyPeer(Peer):
+            def __init__(self):
+                super().__init__()
+                self.first=True
+            def send(self,data):
+                messages=list(Decoder().feed(data))
+                if self.first and messages and messages[0][0]==DOWNLOAD:
+                    self.first=False
+                    self.sent.extend(messages)
+                    self.push(RESPONSE,struct.pack('<HBBI',DOWNLOAD,0,3,0))
+                else:super().send(data)
+        p=DirectoryNotReadyPeer()
+        r=ble.run_sync(FakeBlueZ(p),'watch',dict(name='Instinct 2S Solar'),False,standard=True)
+        self.assertEqual((r['added'],r['error']),(1,None))
+        self.assertEqual(r['catalog_attempts'][0]['error'],'file-not-ready')
+        self.assertEqual(r['catalog_attempts'][1]['supported'],1)
     def test_explicit_export(self):
         (mobile.INBOX/'example.fit').write_bytes(sample)
         ident=mobile.scan()['rows'][0]['id']

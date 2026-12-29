@@ -264,7 +264,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(len(mobile.scan()['rows']),1)
         p=peer();r=ble.run_sync(FakeBlueZ(p),'watch',{},False)
         self.assertEqual((r['added'],r['skipped'],r['snapshots_known'],r['total']),(0,2,1,2))
-        self.assertEqual(len([s for s in p.sent if s[0]==gfdi.DOWNLOAD]),1)
+        self.assertEqual([struct.unpack_from('<H',s[1])[0] for s in p.sent if s[0]==gfdi.DOWNLOAD],[0,0,0])
         r=ble.run_sync(FakeBlueZ(peer()),'watch',{},True)
         self.assertEqual((r['skipped'],r['snapshots_known']),(2,1))
 

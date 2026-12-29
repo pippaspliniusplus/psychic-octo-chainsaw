@@ -475,12 +475,12 @@ def sleep_payload(night,stages):
                 en='Sleep stages',de='Schlafphasen',key='sleep',unit='',color='#72bce8')
 
 def merge(files):
-    """Merge overlapping files once, newest FIT creation winning timestamp
-    conflicts. Shared by daily charts and period statistics."""
+    """Merge overlapping files once, newest FIT creation, then confirmed same-file revision, winning
+    timestamp conflicts. Shared by daily charts and period statistics."""
     points=defaultdict(dict)
     resting={};statuses={};stages={};nights=defaultdict(dict);scores={}
     diagnostics=set();counters=defaultdict(dict);calorie_snapshots=defaultdict(dict)
-    for f in sorted(files,key=lambda f:(f.get('created',0),f.get('id',''))):
+    for f in sorted(files,key=lambda f:(f.get('created',0),f.get('revision_order',0),f.get('id',''))):
         diagnostics.update(f.get('message_ids',[]))
         for key,data in f['series'].items():
             points[key].update(data)

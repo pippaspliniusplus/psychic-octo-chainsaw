@@ -27,7 +27,7 @@ const state={page:5,calendarDay:"2026-03-27",currentDay:today,fromCalendar:false
     info:{},gpxBleRequesting:false,pdfRequesting:false,pdfFeedback:{},live:{},bluetooth:{},filterName:"",sportFilters:[""],tabs:["Home","Activities","Devices","Settings","Health","Calendar"],
     feed:{positionViewAtBeginning(){}},Qt:{formatDate(){return today},formatDateTime(){return today}},
     py:{call(name,args,cb){calls.push([name,args,cb])}}};
-const app=new Function("state","with(state){"+logic+"\nreturn {buildRows,act,go,loadPeriod,periodMetric,periodCaption,saveManual,deleteManual,cancelManual};}")(state);
+const app=new Function("state","with(state){"+logic+"\nreturn {buildRows,reconcileDeviceRows,syncDeviceRows,act,go,loadPeriod,periodMetric,periodCaption,saveManual,deleteManual,cancelManual};}")(state);
 app.act(app.buildRows().find(x=>x.action==="statistics"));
 assert.strictEqual(state.page,6);assert.strictEqual(state.periodOrigin,5);
 assert.deepStrictEqual(calls[0].slice(0,2),["mobile.period_stats",["week","2026-03-27"]]);
@@ -749,3 +749,97 @@ state.info.gpx_ble={online:true,code:"done",mode:"discover-tracks",stage:"live-i
 assert(app.buildRows().some(x=>x.heading==="Bluetooth track import complete"&&x.body.includes("1 copied")));
 assert(app.buildRows().some(x=>x.body.includes("Selected GPSMAP identity: 03:04:05")&&x.body.includes("FIT activities in catalog: 1")));
 console.log("GPSMAP live discovery-to-track-import route, exact identity and progress UI passed");
+
+// Group order and transport-specific actions with multiple paired devices.
+state.page=2;state.de=false;state.gpxBleRequesting=false;
+state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true};
+state.bluetooth={code:"ready",devices:[{id:"gps1",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:05"},{id:"gps2",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:06"},{id:"watch",name:"Instinct 2S Solar",group:"watch"},{id:"bpm",name:"Index BPM",group:"bpm"},{id:"scale",name:"Index S2",group:"scale"}]};
+state.info={gpx:{online:true},gpx_ble:{online:true},trusted:[],last:{}};
+let grouped=app.buildRows();
+assert.deepStrictEqual(grouped.filter(x=>x.kind==="group").map(x=>x.heading),["WATCHES","BLOOD PRESSURE DEVICES","SCALES","HANDHELD GPS · GPX"]);
+let generic=grouped.filter(x=>x.action==="ble_sync");
+assert.deepStrictEqual(generic.map(x=>x.value),["watch","bpm"]);
+assert(!grouped.some(x=>x.action==="gpx_pull")); // the connected mass-storage device is a watch
+assert(grouped.some(x=>x.action==="sync"&&x.value==="usb-watch"));
+let recovery=grouped.find(x=>x.action==="ble_recovery");assert(recovery&&recovery.value==="watch");
+app.act(recovery);assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_recovery","watch"]]);
+assert(grouped.some(x=>x.action==="gpx_ble_tracks"&&x.value==="gps1"));
+assert(grouped.some(x=>x.action==="gpx_ble_tracks"&&x.value==="gps2"));
+for(const name of ["WATCHES","BLOOD PRESSURE DEVICES","SCALES","HANDHELD GPS · GPX"]){
+    const rows=grouped.filter(x=>x.key.startsWith(name+"|"));
+    assert(rows.some(x=>x.heading==="USB"));
+    assert(rows.some(x=>x.heading.startsWith("Bluetooth")));
+}
+state.bluetooth.pending=true; assert(!app.buildRows().some(x=>["ble_sync","ble_recovery","gpx_ble_tracks"].includes(x.action)));
+state.bluetooth.pending=false; state.de=true;
+assert.deepStrictEqual(app.buildRows().filter(x=>x.kind==="group").map(x=>x.heading),["UHREN","BLUTDRUCKMESSGERÄTE","WAAGEN","HAND-GPS · GPX"]);
+state.de=false;
+// Model reconciliation preserves the actual diagnostic row object while
+// progress/status changes and actions above it are removed and reinserted.
+let edits=[]; const listModel={items:[],get count(){return this.items.length},
+    get(i){return this.items[i]}, remove(i){edits.push("remove");this.items.splice(i,1)},
+    insert(i,r){edits.push("insert");this.items.splice(i,0,r)},
+    move(from,to,n){edits.push("move");this.items.splice(to,0,...this.items.splice(from,n))},
+    setProperty(i,k,v){edits.push("update");this.items[i][k]=v}};
+state.info.gpx_ble={online:true,code:"running",mode:"active-catalog",stage:"reading",connection_elapsed:10};
+let before=app.buildRows();app.reconcileDeviceRows(listModel,before);
+let diagnostic=listModel.items.find(x=>x.rowKey.includes("gps-diagnostics"));
+assert(diagnostic);
+edits=[];state.info.gpx_ble.connection_elapsed=14;app.reconcileDeviceRows(listModel,app.buildRows());
+assert.deepStrictEqual(edits,["update"]);assert(listModel.items.includes(diagnostic));
+assert(JSON.parse(diagnostic.rowJson).body.includes("14 s"));
+state.info.gpx_ble.code="done";app.reconcileDeviceRows(listModel,app.buildRows());assert(listModel.items.includes(diagnostic));
+assert.deepStrictEqual(listModel.items.map(x=>x.rowKey),app.buildRows().map(x=>x.key));
+edits=[];app.reconcileDeviceRows(listModel,app.buildRows());assert.equal(edits.length,0);
+console.log("Devices group order, transport separation, GPS isolation, stable diagnostic row and unchanged poll checks passed");
+// Test the actual viewport-restoration function against a simulated ListView.
+// Native layout/gesture validation is still required on the phone.
+state.info.gpx_ble={online:true,code:"running",mode:"active-catalog",stage:"reading",connection_elapsed:18};
+state.contentRows=app.buildRows();state.deviceRows=listModel;state.u=1;state.ListView={Beginning:0};
+app.reconcileDeviceRows(listModel,state.contentRows);
+const anchorKey=listModel.items.find(x=>x.rowKey.includes("gps-diagnostics")).rowKey;
+const anchorIndex=()=>listModel.items.findIndex(x=>x.rowKey===anchorKey);
+state.feed={width:400,height:120,originY:0,moving:false,contentY:anchorIndex()*40+12,
+    get contentHeight(){return listModel.count*40+120},
+    itemAt(x,y){const i=Math.floor(y/40);return this.itemAtIndex(i)},
+    itemAtIndex(i){const row=listModel.items[i];return row?{entry:JSON.parse(row.rowJson),y:i*40}:null},
+    forceLayout(){},positionViewAtIndex(i){this.contentY=i*40}};
+state.info.gpx_ble.code="done";state.contentRows=app.buildRows();
+state.feed.moving=true;edits=[];app.syncDeviceRows();assert.equal(edits.length,0);
+state.feed.moving=false;app.syncDeviceRows();
+assert.equal(state.feed.contentY,anchorIndex()*40+12);
+const savedY=state.feed.contentY;edits=[];app.syncDeviceRows();
+assert.equal(savedY,state.feed.contentY);assert.equal(edits.length,0);
+console.log("GPS diagnostics viewport offset, movement deferral and heartbeat-only update checks passed");
+
+state.info.ble_last={finished:1,group:"watch",catalog_read:true,total:4,activity_files:1,wellness_files:2,snapshot_files:1,added:3,skipped:0,failed:1,directory_filter_status:0,snapshots_added:0,catalog_types:[{subtype:49,available:2,selected:2,added:2,known:0,failed:0},{subtype:70,available:1,selected:1,added:0,known:0,failed:1},{subtype:99,available:1,selected:0,added:0,known:0,failed:0}]};
+let healthRows=app.buildRows();
+assert(healthRows.some(x=>x.heading==="Available FIT files"&&x.body.includes("2 daily health files")&&x.body.includes("1 separate Health Snapshot files")));
+assert(healthRows.some(x=>x.heading==="Full catalog request"&&x.body==="Accepted"));
+assert(healthRows.some(x=>x.heading==="Watch file catalog"&&x.body.includes("Health Snapshot · 1 available / 0 new / 0 known / 1 rejected")&&x.body.includes("FIT type 99 · 1 available · not selected")));
+assert(healthRows.some(x=>x.heading==="Sync health data (active session)"&&x.action==="ble_recovery"));
+console.log("Watch health catalog counts, rejected snapshots and active recovery action passed");
+
+state.info.ble_last={finished:1,group:"watch",helper_build:"0.34.0",catalog_read:true,total:0,added:0,skipped:0,failed:0,error:"no-files",catalog_types:[],catalog_attempts:[{session:"standard",filter:null,status:null,bytes:0,entries:0,fit:0,supported:0},{session:"standard",filter:3,status:0,bytes:16,entries:0,fit:0,supported:0},{session:"standard",filter:0,status:-1,bytes:32,entries:1,fit:0,supported:0,types:[{type:12,subtype:7,count:1}]}]};
+let emptyRows=app.buildRows();
+let watchAttempts=emptyRows.find(x=>x.heading==="Watch directory attempts");
+assert(watchAttempts&&watchAttempts.body.includes("Helper 0.34.0")&&watchAttempts.body.includes("Standard / Original: 0 B")&&watchAttempts.body.includes("Pending [OK]: 16 B")&&watchAttempts.body.includes("12/7×1"));
+assert(emptyRows.indexOf(watchAttempts)<emptyRows.findIndex(x=>x.action==="ble_sync"));
+assert(emptyRows.some(x=>x.heading==="Watch file catalog"&&x.body.includes("No FIT entries")));
+console.log("Watch zero-byte, reserved-only, unsupported type and filter result diagnostics passed");
+
+state.bluetooth.devices.find(x=>x.id==="watch").active_default=true;
+state.info.ble_last={finished:1,group:"watch",helper_build:"0.35.0",catalog_read:true,total:14,added:10,skipped:4,failed:0,snapshots_added:1,snapshots_known:0,wellness_added:9,wellness_known:4,catalog_types:[{subtype:49,available:1,selected:1,added:1,known:0,failed:0}],catalog_attempts:[{session:"active",filter:3,status:0,bytes:304,entries:19,fit:18,supported:14}]};
+let confirmed=app.buildRows(), sync=confirmed.find(x=>x.action==="ble_sync"&&x.value==="watch"), standard=confirmed.find(x=>x.action==="ble_standard");
+assert(sync&&sync.body.includes("Active Garmin session"));
+assert(standard&&standard.value==="watch"&&standard.heading==="Sync using standard session");
+assert(!confirmed.some(x=>x.action==="ble_recovery"&&x.value==="watch"));
+assert(confirmed.findIndex(x=>x.heading==="Last Bluetooth import")<confirmed.indexOf(sync));
+assert(confirmed.some(x=>x.heading==="Imported content"&&x.body.includes("1 new snapshots")&&x.body.includes("1 new sleep files")));
+app.act(standard);assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_standard","watch"]]);
+state.bluetooth.pending=true;assert(!app.buildRows().some(x=>x.action==="ble_standard"));
+state.bluetooth.pending=false;
+// PyOtherSide may omit a null-valued filter property.
+state.info.ble_last.catalog_attempts=[{session:"standard",bytes:32,entries:0,fit:0,supported:0}];
+assert(app.buildRows().some(x=>x.heading==="Watch directory attempts"&&x.body.includes("Standard / Original: 32 B")));
+console.log("Instinct active default, standard compatibility action, import summary placement and null filter label passed");

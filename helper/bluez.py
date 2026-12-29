@@ -116,7 +116,7 @@ class BlueZ:
                 ('garmin','forerunner','fenix','fēnix','venu','vivoactive','vivomove','vivosmart','vívo','instinct','epix','descent','tactix','enduro','quatix','marq','approach','edge','lily','index bpm'))
             if known and d.get('Address'):
                 out.append(dict(path=str(path),name=name,address=str(d['Address']),connected=bool(d.get('Connected')),
-                                gps=gps,ftp=FTP in advertised,gfdi=bool(SERVICES.intersection(advertised)),
+                                model_name=model,gps=gps,ftp=FTP in advertised,gfdi=bool(SERVICES.intersection(advertised)),
                                 paired=bool(d.get('Paired')),bonded=bool(d.get('Bonded',d.get('Paired'))),
                                 address_type=str(d.get('AddressType','unknown')) if str(d.get('AddressType')) in ('public','random') else 'unknown',
                                 adapter_path=str(d.get('Adapter','')),blocked=bool(d.get('Blocked')),
