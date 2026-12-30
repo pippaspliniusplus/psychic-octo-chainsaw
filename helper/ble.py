@@ -16,17 +16,18 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from oecommon import DATA,LIMIT,database,digest,get,put,read,validate,import_target,device_group,fit_sync_device,fit_metadata,import_folders
 from gfdi import HistorySession,HISTORY_TYPES,HISTORY_MAX_FILES,HISTORY_MAX_BYTES,HISTORY_MAX_ITEMS,Session,FileAccessProbe,ProtocolError,FileRejected,watch_catalog,WATCH_WELLNESS_TYPES,WATCH_ACTIVITY_TYPES,WATCH_INSPECT_TYPES,WATCH_AUX_TYPES,MAX_DIRECTORY,GARMIN_EPOCH
 from bluez import BlueZ,error_name,connect_error_reason
-from diagnostics import Findings,UniquePayloads
+from diagnostics import Findings,UniquePayloads,companion_report as clean_companion_report
 import gpx
 import gpx_ble
 import fit
 import explore_summary
 from exploresync import ExploreSession
+from companion_runtime import CompanionRuntime
 from xmldevice import capability_summary
 
 INBOX=DATA/'inbox'
 BUSY=set(gpx.BLE_BUSY)
-HELPER_BUILD="0.43.0"
+HELPER_BUILD="0.47.3"
 AUTO_PERIOD=15*60
 RECENT_WELLNESS=3*24*60*60
 
@@ -721,22 +722,109 @@ def recover_history(bluez,key,device):
     update(code='ready',stage='',transport='')
     return result
 
-def recover_explore(bluez,key,device):
+class ExploreCheckpoint:
+    """Private, per-bond ledger. Incomplete lines restart from their first part.
+
+    Cache only explicit snapshots and successfully validated local summaries.
+    A failed or interrupted line remains eligible, behind unattempted lines.
+    Never reconcile remote removals or delete local recordings.
+    """
+    def __init__(self,key,recheck=False):
+        self.key=key
+        with database() as db:
+            if recheck:db.execute('DELETE FROM explore_checkpoint WHERE device=?',(key,))
+            self.rows={line:(attempts,state,reason,checksum,version) for line,attempts,state,reason,checksum,version in
+                       db.execute('SELECT line,attempts,state,reason,checksum,version FROM explore_checkpoint WHERE device=?',(key,))}
+        self.versions={}
+
+    def target(self,checksum):
+        p=import_target(INBOX,checksum,'activity')
+        return p.with_name('explore-'+p.name)
+
+    def lookup(self,uid,version):
+        line=digest(uid)
+        self.versions[line]=version
+        attempts,state,reason,checksum,old_version=self.rows.get(line,(0,'pending','',None,version))
+        if old_version!=version:
+            self.rows.pop(line,None)
+            return 'pending',0
+        if state=='saved':
+            try:
+                raw=read(self.target(checksum))
+                if digest(raw)!=checksum or validate(raw)!='activity':raise ValueError('damaged')
+            except (OSError,ValueError,TypeError):
+                return 'retry',attempts
+        return state,attempts
+
+    def write(self,uid,attempts,state,reason,checksum=None,revision=False):
+        line=digest(uid)
+        with database() as db:
+            db.execute('INSERT OR REPLACE INTO explore_checkpoint VALUES(?,?,?,?,?,?,?)',
+                       (self.key,line,attempts,state,reason,checksum,self.versions[line]))
+            if revision:put(db,'revision',str(time.time_ns()))
+        self.rows[line]=(attempts,state,reason,checksum,self.versions[line])
+
+    def attempt(self,uid):
+        attempts=self.rows.get(digest(uid),(0,))[0]
+        self.write(uid,attempts+1,'retry','interrupted')
+
+    def mark(self,uid,state,reason):
+        self.write(uid,self.rows[digest(uid)][0],state,reason)
+
+    def save(self,uid,value):
+        try:
+            raw=explore_summary.encode(value)
+        except (ValueError,OverflowError) as exc:
+            reason=str(exc)
+            if reason not in ('missing-timestamps','invalid-timestamps','missing-sport','invalid-sport','missing-timer','invalid-timer','timer-span-mismatch'):
+                reason='fit-encoding'
+            self.mark(uid,'retry',reason)
+            return 'failed',reason
+        try:
+            if validate(raw)!='activity':raise ValueError('unsupported')
+        except ValueError:
+            self.mark(uid,'retry','fit-validation')
+            return 'failed','fit-validation'
+        checksum=digest(raw)
+        try:
+            target=self.target(checksum)
+            with tempfile.NamedTemporaryFile(dir=DATA,prefix='.ble-part-') as f:
+                f.write(raw);f.flush();os.fsync(f.fileno())
+                try:os.link(f.name,target)
+                except FileExistsError:
+                    if digest(read(target))!=checksum:raise ValueError('damaged')
+                    outcome='known'
+                else:
+                    # Make the directory entry durable before recording success.
+                    fd=os.open(str(target.parent),os.O_RDONLY|os.O_DIRECTORY)
+                    try:os.fsync(fd)
+                    finally:os.close(fd)
+                    outcome='added'
+        except (OSError,ValueError):
+            self.mark(uid,'retry','storage-error')
+            return 'failed','storage-error'
+        self.write(uid,self.rows[digest(uid)][0],'saved','summary-'+outcome,checksum,revision=True)
+        return outcome,'summary-'+outcome
+
+def recover_explore(bluez,key,device,recheck=False):
     """Read only explicitly announced historical activity lines."""
-    result=dict(helper_build=HELPER_BUILD,started=int(time.time()),status='error',activities_added=0,activities_known=0,failed=0)
+    result=dict(helper_build=HELPER_BUILD,started=int(time.time()),status='error',
+                activities_added=0,activities_known=0,failed=0,recheck=recheck)
     session=None
     def trace(**values):
         safe={k:v for k,v in values.items() if k in ('stage','transport','protocol_version','registration_status','modern_protocol')}
         result.update(safe)
+        if 'explore_progress' in values:safe['explore_progress']=values['explore_progress']
         if safe:update(**safe)
     try:
         if not fit_sync_device(device) or (device.get('group') or device_group(device.get('name')))!='watch':
             raise ProtocolError('not-paired')
-        update(code='connecting',id=key,group='watch',model=device.get('name','Garmin'),stage='explore-connect')
+        update(code='connecting',id=key,group='watch',model=device.get('name','Garmin'),stage='explore-connect',explore_progress={})
         with bluez.connect(device,lambda:update(),trace=trace,scan_watch=True) as transport:
             cid=client_id()
             transport.register(cid)
-            session=ExploreSession(transport,cid,trace=trace)
+            ledger=ExploreCheckpoint(key,recheck)
+            session=ExploreSession(transport,cid,trace=trace,checkpoint=ledger)
             update(code='reading')
             result['status']=session.retrieve()
     except ProtocolError as exc:
@@ -744,31 +832,18 @@ def recover_explore(bluez,key,device):
     except Exception as exc:
         result.update(status='error',error='bluetooth-error',dbus_error=error_name(exc))
     if session is not None:
-        result.update(explore_start_status=session.start_status,explore_finish_status=session.finish_status,
-                      explore_counts=dict(session.counts),explore_methods=[dict(method=k,count=v) for k,v in sorted(session.methods.items())])
-        # Commit only complete received lines, even if a later line or the
-        # connection fails. Never save an incomplete activity.
-        for value in session.completed:
-            try:
-                raw=explore_summary.encode(value)
-                if validate(raw)!='activity':raise ValueError('unsupported')
-                target=import_target(INBOX,digest(raw),'activity')
-                target=target.with_name('explore-'+target.name)
-                with tempfile.NamedTemporaryFile(dir=DATA,prefix='.ble-part-') as f:
-                    f.write(raw);f.flush();os.fsync(f.fileno())
-                    try:os.link(f.name,target)
-                    except FileExistsError:
-                        if digest(read(target))!=digest(raw):raise ValueError('damaged')
-                        result['activities_known']+=1
-                    else:result['activities_added']+=1
-                with database() as db:put(db,'revision',str(time.time_ns()))
-            except (ValueError,OSError,OverflowError):
-                result['failed']+=1
-        if result['failed'] or (result['status']=='error' and (result['activities_added'] or result['activities_known'])):
+        if not session.stop_reason:
+            session.stop_reason='interrupted' if result.get('error') else result['status']
+        if session.current is not None:
+            session.reasons['interrupted']+=1
+        result.update(session.report())
+        for name in ('activities_added','activities_known','failed'):
+            result[name]=session.counts[name]
+        if result['failed'] or (result['status']=='error' and (session.counts['activity_references'] or session.counts['attempted'])):
             result['status']='partial'
     result['finished']=int(time.time())
     with database() as db:put(db,'ble_explore_last',result)
-    update(code='ready',stage='',transport='')
+    update(code='ready',stage='',transport='',explore_progress={})
     return result
 
 def export_activity(activity):
@@ -884,13 +959,31 @@ def run_gpx(bluez,job,device):
         with database() as db:put(db,'gpx_ble_selection',None)
         update(code='ready',id='',model='',group='',stage='',transport='')
 
+def companion_settings():
+    with database() as db:
+        cfg=get(db,'ble_companion',{})
+        return cfg if isinstance(cfg,dict) else {}
+
+def companion_report(status):
+    # Keep only allowlisted counters/timings. Preserve the last test when
+    # restarting the helper or disabling the companion; no media metadata.
+    status=clean_companion_report(status)
+    with database() as db:
+        state=get(db,'ble_live',{})
+        state.update(companion=status,heartbeat=time.time())
+        put(db,'ble_live',state)
+        if status.get('connection_attempts',0) or status.get('connections',0):
+            put(db,'ble_companion_last',status)
+
 def watch():
     with (DATA/'ble.lock').open('w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         for p in DATA.glob('.ble-part-*'):
             p.unlink(missing_ok=True)
         bluez=None
+        companion=CompanionRuntime(companion_report,companion_settings,client_id)
         last_attempt=time.monotonic()-AUTO_PERIOD
+        found={};last_scan=-100.0
         # A stale request from a previous service instance is never replayed.
         with database() as db:
             put(db,'ble_request',None)
@@ -902,11 +995,22 @@ def watch():
                 process_export()
                 if bluez is None:
                     bluez=BlueZ()
-                found=candidates(bluez)
+                    last_scan=-100.0
+                # Avoid a costly ObjectManager round trip for every media
+                # frame. Re-enumerate at least once per second while connected.
+                if companion.ctx is None or time.monotonic()-last_scan>=1:
+                    found=candidates(bluez)
+                    last_scan=time.monotonic()
                 with database() as db:
                     db.execute('BEGIN IMMEDIATE')
                     state=get(db,'ble_live',{})
                     auto=get(db,'ble_auto')
+                    companion_cfg=get(db,'ble_companion',{})
+                    if not isinstance(companion_cfg,dict):companion_cfg={}
+                    target=companion_cfg.get('device')
+                    if target in found and (not fit_sync_device(found[target]) or device_view(target,found[target])['group']!='watch'):
+                        companion_cfg={};put(db,'ble_companion',{})
+                    state['companion_config']=companion_cfg
                     request=get(db,'ble_request')
                     put(db,'ble_request',None)
                     state['helper_build']=HELPER_BUILD
@@ -922,11 +1026,13 @@ def watch():
                     if not found or state.get('code') in (None,'no-watch','bluetooth-off','bluetooth-error','missing-dependency','not-paired','helper-offline'):
                         state['code']='ready' if found else 'no-watch'
                     job=gpx.ble_claim(db,found)
-                    manual=bool(request and len(request)==3 and time.time()-120<request[2]<=time.time() and request[0] in found and fit_sync_device(found[request[0]]) and request[1] in ('sync','verify','recovery','standard','fileaccess-probe','history','legacy-history','activity-test','activity-link','explore-history') and (request[1] not in ('fileaccess-probe','history','legacy-history','activity-test','activity-link','explore-history') or device_group(found[request[0]].get('model_name') or found[request[0]].get('name'),found[request[0]].get('gps',False))=='watch'))
+                    manual=bool(request and len(request)==3 and time.time()-120<request[2]<=time.time() and request[0] in found and fit_sync_device(found[request[0]]) and request[1] in ('sync','verify','recovery','standard','fileaccess-probe','history','legacy-history','activity-test','activity-link','explore-history','explore-recheck') and (request[1] not in ('fileaccess-probe','history','legacy-history','activity-test','activity-link','explore-history','explore-recheck') or device_group(found[request[0]].get('model_name') or found[request[0]].get('name'),found[request[0]].get('gps',False))=='watch'))
                     due=auto in found and fit_sync_device(found[auto]) and time.monotonic()-last_attempt>=AUTO_PERIOD
                     if job:state['code']='gpx-running'
                     elif manual or due:state['code']='connecting'
                     put(db,'ble_live',state)
+                if job or manual or due:
+                    if companion.ctx is not None:companion.close('paused-for-sync')
                 if job:
                     run_gpx(bluez,job,found.get(job['device']))
                 elif manual or due:
@@ -937,8 +1043,8 @@ def watch():
                         recover_history(bluez,key,found[key])
                     elif manual and request[1]=='activity-link':
                         run_sync(bluez,key,found[key],True,manual=True,activity_link=True)
-                    elif manual and request[1]=='explore-history':
-                        recover_explore(bluez,key,found[key])
+                    elif manual and request[1] in ('explore-history','explore-recheck'):
+                        recover_explore(bluez,key,found[key],request[1]=='explore-recheck')
                     elif manual and request[1]=='activity-test':
                         run_sync(bluez,key,found[key],True,manual=True,activity_test=True)
                     elif manual and request[1]=='legacy-history':
@@ -949,18 +1055,23 @@ def watch():
                         run_sync(bluez,key,found[key],manual and request[1]=='verify',recovery=manual and request[1]=='recovery',standard=manual and request[1]=='standard',manual=manual)
                 elif request:
                     update(code='not-paired')
+                else:
+                    companion.step(bluez,found,companion_cfg)
             except ImportError:
+                if companion.ctx is not None:companion.close('disconnected')
                 with database() as db:gpx.ble_reset(db,'missing-dependency')
                 update(code='missing-dependency',devices=[])
             except ProtocolError as exc:
+                if companion.ctx is not None:companion.close('disconnected')
                 with database() as db:gpx.ble_reset(db,str(exc))
                 update(code=str(exc),devices=[])
             except Exception as exc:
+                if companion.ctx is not None:companion.close('disconnected')
                 print(type(exc).__name__,flush=True)
                 bluez=None
                 with database() as db:gpx.ble_reset(db,'bluetooth-error')
                 update(code='bluetooth-error',devices=[])
-            time.sleep(4)
+            time.sleep(.05 if companion.ctx is not None else 1 if companion.key else 2)
 
 if __name__=='__main__':
     os.umask(0o077)

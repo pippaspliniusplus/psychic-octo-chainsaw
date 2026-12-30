@@ -752,16 +752,20 @@ console.log("GPSMAP live discovery-to-track-import route, exact identity and pro
 
 // Group order and transport-specific actions with multiple paired devices.
 state.page=2;state.de=false;state.gpxBleRequesting=false;
-state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.43.0"};
+state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.47.3"};
 state.bluetooth={code:"ready",devices:[{id:"gps1",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:05"},{id:"gps2",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:06"},{id:"watch",name:"Instinct 2S Solar",group:"watch"},{id:"bpm",name:"Index BPM",group:"bpm"},{id:"scale",name:"Index S2",group:"scale"}]};
 state.info={gpx:{online:true},gpx_ble:{online:true},trusted:[],last:{}};
 let grouped=app.buildRows();
 assert.deepStrictEqual(grouped.filter(x=>x.kind==="group").map(x=>x.heading),["WATCHES","BLOOD PRESSURE DEVICES","SCALES","HANDHELD GPS · GPX"]);
+// v0.47: distinct dispatch/observation counters, retained after disconnect.
+state.bluetooth.companion={state:"disabled",commands_received:3,next_dispatched:2,next_changed:1,next_unchanged:1,previous_dispatched:1,previous_restarted:1};
+assert(app.buildRows().some(x=>x.heading==="Music command results"&&x.body.includes("Next: 2 sent")&&x.body.includes("1 restarted")));
+delete state.bluetooth.companion;
 let generic=grouped.filter(x=>x.action==="ble_sync");
 assert.deepStrictEqual(generic.map(x=>x.value),["watch","bpm"]);
 assert(!grouped.some(x=>x.action==="gpx_pull")); // the connected mass-storage device is a watch
 assert(grouped.some(x=>x.action==="sync"&&x.value==="usb-watch"));
-assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.43.0"));
+assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.47.3"));
 state.info.usb_attempt={group:"watch",mode:"verify",code:"failed",requested:1798580346,started:1798580350,finished:1798580355,error:"worker-exit",phase:"listing",exit_code:1};
 let failedUsb=app.buildRows();
 assert(failedUsb.some(x=>x.heading==="Latest USB attempt · USB import process stopped unexpectedly"));
@@ -774,7 +778,7 @@ state.info.usb_attempt={};state.info.usb_pending=false;
 delete state.live.helper_build;
 assert(app.buildRows().some(x=>x.heading==="Update USB helper"));
 assert(!app.buildRows().some(x=>x.action==="verify"));
-state.live.helper_build="0.43.0";
+state.live.helper_build="0.47.3";
 
 let recovery=grouped.find(x=>x.action==="ble_recovery");assert(recovery&&recovery.value==="watch");
 app.act(recovery);assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_recovery","watch"]]);
@@ -890,13 +894,13 @@ state.info.ble_probe_last={finished:1,status:"fileaccess-not-advertised"};
 assert(app.buildRows().some(x=>x.heading==="Newer Bluetooth catalog check"&&x.body.includes("did not advertise")));
 console.log("Empty activity explanation, health-only status, modern catalog result and probe request passed");
 // Recovery metadata is shown without requiring raw FIT contents.
-state.info.last={finished:1,group:"watch",recovery_scan:true,added:1,skipped:2,failed:1,activities_added:1,activities_known:2,snapshots_added:0,snapshots_known:0,wellness_added:0,wellness_known:0,catalog_folder_count:1,file_catalog:[{folder:"mass/sda/Garmin/Activity/Archive",total:4,activity_added:1,activity_known:2,failed:1}],issues:[{file:"GCT00509.fit",folder:"Garmin/Metrics",code:"unsupported",fit_type:44,fit_bytes:120,fit_integrity:"valid",fit_messages:[0,987],fit_message_count:2}]};
+state.info.last={finished:1,group:"watch",recovery_scan:true,added:1,skipped:2,failed:1,activities_added:1,activities_known:2,snapshots_added:0,snapshots_known:0,wellness_added:0,wellness_known:0,catalog_folder_count:1,file_catalog:[{folder:"mass/sda/Garmin/Activity/Archive",total:4,activity_added:1,activity_known:2,failed:1}],issues:[{file:"example-metrics-a.fit",folder:"Garmin/Metrics",code:"unsupported",fit_type:44,fit_bytes:120,fit_integrity:"valid",fit_messages:[0,987],fit_message_count:2}]};
 state.info.ble_last={finished:1,group:"watch",recovery_scan:true,catalog_read:true,added:1,skipped:0,failed:1,total:2,inspected_extra:1,activities_added:1,activities_known:0,snapshots_added:0,snapshots_known:0,wellness_added:0,wellness_known:0,catalog_types:[],activity_candidates:[{file:"FIT #3",catalog_type:58,fit_type:4,fit_bytes:100,fit_integrity:"valid",fit_messages:[0,18],kind:"activity",known:false}],issues:[{file:"FIT #2",code:"unsupported",catalog_type:44,fit_type:44,fit_bytes:120,fit_integrity:"valid",fit_messages:[0,998],fit_message_count:2}]};
 for(const heading of ["Full USB recovery scan","File detail examples","Activity candidate details"])app.act(app.buildRows().find(x=>x.heading===heading));
 const recoveryRows=app.buildRows();
 assert(recoveryRows.some(x=>x.heading==="Full USB recovery scan"&&x.body.includes("Garmin/Activity/Archive")&&x.body.includes("3 activities")));
 assert(recoveryRows.some(x=>x.heading==="Imported content"&&x.body.includes("2 known activities")));
-assert(recoveryRows.some(x=>x.heading==="File detail examples"&&x.body.includes("GCT00509.fit")&&x.body.includes("Message IDs: 0, 987")));
+assert(recoveryRows.some(x=>x.heading==="File detail examples"&&x.body.includes("example-metrics-a.fit")&&x.body.includes("Message IDs: 0, 987")));
 assert(recoveryRows.some(x=>x.heading==="Additional FIT investigation"&&x.body.includes("58, 72, 74")));
 assert(recoveryRows.some(x=>x.heading==="Activity candidate details"&&x.body.includes("Catalog type 58")&&x.body.includes("FIT type 4")));
 console.log("USB recovery catalog and detailed Bluetooth/USB FIT diagnosis checks passed");

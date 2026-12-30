@@ -13,12 +13,21 @@ def record(local,global_id,fields):
 
 def encode(v):
     start,end,timer,sport=(v.get(k) for k in ('start','end','timer','sport'))
-    if not all(type(a) is int for a in (start,end,timer,sport)):raise ValueError('unsupported')
-    if not (fit.FIT_EPOCH_OFFSET+0x10000000<=start<=end<=0xffffffff and 0<timer<=4294967 and 0<=sport<255 and sport!=60):
-        raise ValueError('unsupported')
+    if start is None or end is None:raise ValueError('missing-timestamps')
+    if not all(type(a) is int for a in (start,end)) or not fit.FIT_EPOCH_OFFSET+0x10000000<=start<=end<=0xffffffff:
+        raise ValueError('invalid-timestamps')
+    if sport is None:raise ValueError('missing-sport')
+    if type(sport) is not int or not 0<=sport<255 or sport==60:raise ValueError('invalid-sport')
+    if timer is None:raise ValueError('missing-timer')
+    if type(timer) is not int or not 0<timer<=4294967:raise ValueError('invalid-timer')
     # First/last recorded point time, not the upload/creation time.
     # Do not infer a starting time if no timestamps were present.
-    if timer>end-start+120:raise ValueError('unsupported')
+    if timer>end-start+120:
+        # Some devices retain only part of the point stream. Explicit elapsed
+        # duration can corroborate the timer; never fabricate missing times.
+        elapsed=v.get('elapsed')
+        if type(elapsed) is not int or not timer<=elapsed<=4294967 or end-start>elapsed+120:
+            raise ValueError('timer-span-mismatch')
     f=[(2,4,134,start-fit.FIT_EPOCH_OFFSET),(253,4,134,end-fit.FIT_EPOCH_OFFSET),
        (5,1,0,sport),(8,4,134,timer*1000)]
     def opt(key,n,size,base,scale=1,minimum=0):

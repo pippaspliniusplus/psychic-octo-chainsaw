@@ -29,10 +29,11 @@ with zipfile.ZipFile(source) as archive:
     # Copy only original top-level release docs, not arbitrary archive content.
     for n in archive.namelist():
         p=pathlib.PurePosixPath(n)
-        if len(p.parts)==2 and p.suffix.lower()=='.md' and p.name in {'README.md','CHANGELOG.md','BLE.md','GPX.md','GPX-BLUETOOTH.md','MASS-STORAGE.md','DEPENDENCIES.md','HISTORY-RECOVERY.md'}:
+        if len(p.parts)==2 and p.suffix.lower()=='.md' and p.name in {'README.md','CHANGELOG.md','BLE.md','GPX.md','GPX-BLUETOOTH.md','MASS-STORAGE.md','DEPENDENCIES.md','HISTORY-RECOVERY.md','COMPANION.md'}:
             (dest/p.name).write_bytes(archive.read(n))
     if not (dest/'README.md').exists(): raise ValueError('Missing release documentation')
 notes=f'Experimental, unsigned openExpress UT {version} development build for Ubuntu Touch.\n\nDownload the version-specific `openExpress-UT-{version}.zip` (exact original source, installation files, documentation, and Click package). Follow the bundled README; use the complete ZIP rather than the Click alone when installing helper services. Verify downloads against `SHA256SUMS`. The automatic GitHub source snapshots represent the repository revision, not this historical build.\n\n'
+if version in {'0.44.0','0.45.0','0.46.0','0.47.0','0.47.1','0.47.2','0.47.3'}: notes=notes.replace('exact original source, installation files, documentation, and Click package','source, installation files, privacy-redacted documentation and example fixture names, and original Click package') + '**Known limitation:** Historical sports activity retrieval over Bluetooth remains experimental.\n\n'
 if version=='0.39.0': notes+='**Known issue: startup crash reported. Superseded by 0.39.1; do not install this version for new testing.**\n\n'
 if version=='0.43.0': notes+='**Known limitation:** ExploreSync historical retrieval responds on-device, but local activity import remains unresolved. Bluetooth activity sync is experimental.\n\n'
 if (dest/'CHANGELOG.md').exists():
@@ -45,6 +46,7 @@ if (dest/'CHANGELOG.md').exists():
         notes+='\n'.join(lines[heading:end])[:12000]+'\n'
 (dest/'release-notes.txt').write_text(notes,encoding='utf-8')
 PY
+    if [[ -f "builds/$d/RELEASE-NOTES.md" ]]; then cp "builds/$d/RELEASE-NOTES.md" "$work/$d/release-notes.txt"; fi
     docs=("$work/$d/README.md")
     for f in "$work/$d/"*.md; do [[ "$f" == "${docs[0]}" ]] || docs+=("$f"); done
     # An existing tag (if any) is never moved by gh release create.

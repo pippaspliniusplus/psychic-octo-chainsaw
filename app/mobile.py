@@ -642,6 +642,7 @@ def state():
             ble={'code':'helper-offline','devices':[],'auto':get(db,'ble_auto')}
         ble.pop('heartbeat',None)
         ble['pending']=bool(get(db,'ble_request'))
+        ble['companion_config']=get(db,'ble_companion',{})
         return dict(live=live,usb_attempt=usb_jobs.status(db),usb_pending=bool(get(db,'request')),ble=ble,ble_last=get(db,'ble_last',{}),ble_probe_last=get(db,'ble_probe_last',{}),ble_history_last=get(db,'ble_history_last',{}),ble_legacy_history_last=get(db,'ble_legacy_history_last',{}),ble_activity_test_last=get(db,'ble_activity_test_last',{}),ble_activity_link_last=get(db,'ble_activity_link_last',{}),ble_explore_last=get(db,'ble_explore_last',{}),export_last=get(db,'export_last',{}),report_export=report_export.status(db),diagnostics_export=diagnostics.status(db),gpx=gpx.status(db),gpx_ble=gpx.ble_status(db),prefs=get(db,'prefs',{}),
                     trusted=[dict(id=i,label=l) for i,l in db.execute('SELECT id,label FROM devices WHERE trusted=1')],
                     free=round(shutil.disk_usage(DATA).free/2**30,2),
@@ -662,21 +663,37 @@ def change(key,value):
                 return False
             put(db,'export_last',{'id':value,'code':'export-pending'})
             put(db,'export_request',[value,time.time()])
-        elif key in ('ble_sync','ble_verify','ble_recovery','ble_standard','ble_fileaccess_probe','ble_history','ble_legacy_history','ble_activity_test','ble_activity_link','ble_explore_history','ble_auto','ble_stop_auto'):
+        elif key in ('ble_companion_start','ble_companion_stop','ble_music_enable','ble_music_disable'):
+            cfg=get(db,'ble_companion',{})
+            if not isinstance(cfg,dict):cfg={}
+            if key=='ble_companion_stop':
+                put(db,'ble_companion',{})
+                return True
+            if key=='ble_music_disable':
+                cfg['music']=False
+                put(db,'ble_companion',cfg)
+                return True
+            ble=get(db,'ble_live',{})
+            if time.time()-ble.get('heartbeat',0)>STALE or not isinstance(value,str) or not any(d.get('id')==value and (d.get('group') or device_group(d.get('name')))=='watch' and fit_sync_device(d) for d in ble.get('devices',[])):
+                return False
+            if key=='ble_music_enable' and cfg.get('device')!=value:
+                return False
+            put(db,'ble_companion',dict(device=value,music=(key=='ble_music_enable' or (cfg.get('device')==value and cfg.get('music') is True))))
+        elif key in ('ble_sync','ble_verify','ble_recovery','ble_standard','ble_fileaccess_probe','ble_history','ble_legacy_history','ble_activity_test','ble_activity_link','ble_explore_history','ble_explore_recheck','ble_auto','ble_stop_auto'):
             if key=='ble_stop_auto':
                 put(db,'ble_auto',None)
                 return True
             ble=get(db,'ble_live',{})
             if time.time()-ble.get('heartbeat',0)>STALE or value not in [d.get('id') for d in ble.get('devices',[]) if fit_sync_device(d)]:
                 return False
-            if key in ('ble_fileaccess_probe','ble_history','ble_legacy_history','ble_activity_test','ble_activity_link','ble_explore_history') and not any(d.get('id')==value and (d.get('group') or device_group(d.get('name')))=='watch' and fit_sync_device(d) for d in ble.get('devices',[])):
+            if key in ('ble_fileaccess_probe','ble_history','ble_legacy_history','ble_activity_test','ble_activity_link','ble_explore_history','ble_explore_recheck') and not any(d.get('id')==value and (d.get('group') or device_group(d.get('name')))=='watch' and fit_sync_device(d) for d in ble.get('devices',[])):
                 return False
             if key=='ble_auto':
                 put(db,'ble_auto',value)
             else:
                 if ble.get('code') in gpx.BLE_BUSY or get(db,'gpx_ble_last',{}).get('code') in gpx.ACTIVE or get(db,'ble_request'):
                     return False
-                put(db,'ble_request',[value,{'ble_verify':'verify','ble_recovery':'recovery','ble_standard':'standard','ble_fileaccess_probe':'fileaccess-probe','ble_history':'history','ble_legacy_history':'legacy-history','ble_activity_test':'activity-test','ble_activity_link':'activity-link','ble_explore_history':'explore-history'}.get(key,'sync'),time.time()])
+                put(db,'ble_request',[value,{'ble_verify':'verify','ble_recovery':'recovery','ble_standard':'standard','ble_fileaccess_probe':'fileaccess-probe','ble_history':'history','ble_legacy_history':'legacy-history','ble_activity_test':'activity-test','ble_activity_link':'activity-link','ble_explore_history':'explore-history','ble_explore_recheck':'explore-recheck'}.get(key,'sync'),time.time()])
         elif key=='forget':
             db.execute('UPDATE devices SET trusted=0 WHERE id=?',(value,))
         else:

@@ -11,9 +11,9 @@ owner=$(gh api user --jq .login)
 [[ -n "$owner" ]] || exit 1
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-files=(README.md LICENSE CHANGELOG.md .gitignore manifest.json build.sh install-adb.sh install-phone.sh mount-garmin.sh install-helper.sh publish-source.sh mock.c test.py test_dependencies.py test_mass.py test_usb_lifecycle.py test_history.py test_v039.py test_v040.py test_v041.py test_v042.py test_v043.py test_qml_startup.py test_pairing.py test_sports.py test_health.py test_wellness.py test_calendar.py test_calendar.js test_insights.py test_counters.py test_movement.py test_calories.py test_fitness.py test_breathing.py test_training.py test_readiness.py test_scale.py test_scale_health.py test_bloodpressure.py test_manual.py test_reports.py test_gpx.py test_gpx_ble.py test_insights.js test_click.py test_release.py test_mtp.py test_ble.py BLE.md DEPENDENCIES.md MASS-STORAGE.md GPX.md GPX-BLUETOOTH.md HISTORY-RECOVERY.md
+files=(README.md LICENSE CHANGELOG.md .gitignore manifest.json build.sh install-adb.sh install-phone.sh mount-garmin.sh install-helper.sh publish-source.sh mock.c test.py test_dependencies.py test_mass.py test_usb_lifecycle.py test_history.py test_v039.py test_v040.py test_v041.py test_v042.py test_v043.py test_v044.py test_v045.py test_v046.py test_v047.py test_v0471.py test_v0472.py test_v0473.py test_qml_startup.py test_pairing.py test_sports.py test_health.py test_wellness.py test_calendar.py test_calendar.js test_insights.py test_counters.py test_movement.py test_calories.py test_fitness.py test_breathing.py test_training.py test_readiness.py test_scale.py test_scale_health.py test_bloodpressure.py test_manual.py test_reports.py test_gpx.py test_gpx_ble.py test_insights.js test_click.py test_release.py test_mtp.py test_ble.py BLE.md DEPENDENCIES.md MASS-STORAGE.md GPX.md GPX-BLUETOOTH.md HISTORY-RECOVERY.md COMPANION.md
        app/LICENSE app/fit.py app/explore_summary.py app/fitarchive.py app/diagnostics.py app/usb_jobs.py app/fitpaths.py app/health.py app/wellness.py app/training.py app/insights.py app/sports.py app/xmldevice.py app/scale.py app/bloodpressure.py app/manual.py app/report_pdf.py app/report_export.py app/gpx.py app/mobile.py app/oecommon.py app/icon.svg app/Main.qml app/ManualEntry.qml app/BloodPressureChart.qml app/HealthChart.qml app/SleepChart.qml app/MonthCalendar.qml app/PeriodControl.qml app/PeriodChart.qml app/openexpress.desktop app/policy.json
-       helper/direct.py helper/mass.py helper/watch.py helper/gpx_usb.py helper/gpx_ble.py helper/bluez.py helper/gfdi.py helper/exploresync.py helper/ble.py helper/reports.py helper/dependencies.py)
+       helper/direct.py helper/mass.py helper/watch.py helper/gpx_usb.py helper/gpx_ble.py helper/bluez.py helper/gfdi.py helper/exploresync.py helper/companion.py helper/companion_runtime.py helper/ble.py helper/reports.py helper/dependencies.py)
 if gh repo view "$owner/$repo" --json name >/dev/null 2>&1; then
     gh repo clone "$owner/$repo" "$stage"
     if git -C "$stage" rev-parse --verify HEAD >/dev/null 2>&1; then
@@ -32,7 +32,7 @@ fi
 cp --parents "${files[@]}" "$stage/"
 cd "$stage"
 git add -- "${files[@]}"
-git commit -m 'Add openExpress for Ubuntu Touch 0.43.0 source and regression tests'
+git commit -m 'Add openExpress for Ubuntu Touch 0.47.3 source and regression tests'
 bash build.sh
 if git remote get-url origin >/dev/null 2>&1; then
     git push origin HEAD
