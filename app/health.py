@@ -29,7 +29,7 @@ METRICS = (
 def is_snapshot(data, report):
     if report.file_type == SNAPSHOT_FILE:
         return bool(set(report.messages)-{0,23,49})
-    if report.file_type not in (4, None):
+    if report.file_type not in (4, 20, 33, None):
         return False
     # Prefer actual sessions to a sport profile message. Do not relabel mixed sessions.
     if 18 not in report.messages:

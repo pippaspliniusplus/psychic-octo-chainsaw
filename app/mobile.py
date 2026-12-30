@@ -15,9 +15,12 @@ import scale
 import bloodpressure
 import manual
 import report_export
+import diagnostics
+import usb_jobs
+import fitarchive
 import gpx
 import xmldevice
-from oecommon import DATA,LIMIT,STALE,database,get,put,digest,validate,read,reason,fit_sync_device
+from oecommon import DATA,LIMIT,STALE,database,get,put,digest,validate,read,reason,fit_sync_device,device_group
 
 INBOX=DATA/'inbox'
 
@@ -249,13 +252,14 @@ def directories(root,notes):
                 notes.append(f'{dev.description[:80]} · {dev.software_version_str}')
             except Exception:
                 notes.append('GarminDevice.xml ?')
-        for name in ('activity','hsa',*(n.lower() for n in wellness.FOLDERS)):
-            folder=child(base,name)
-            if folder and folder.is_dir():
-                yield folder
+    from fitpaths import directories as fit_directories
+    yield from fit_directories(root)
+    archive=child(root,'fitarchive')
+    if archive and archive.is_dir():yield archive
+
 
 def cache_signature(st):
-    return f'readiness-metrics-v12:{time.tzname}:{time.timezone}:{time.altzone}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}'
+    return f'archive-history-v14:{time.tzname}:{time.timezone}:{time.altzone}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}'
 
 def cached(db,path):
     st=path.stat()
@@ -270,10 +274,14 @@ def cached(db,path):
     db.execute('DELETE FROM wellness_cache WHERE path=?',(key,))
     try:
         data=read(path)
-        kind=validate(data)
+        report=fit.inspect(data)
+        kind=validate(data,report)
         if kind=='bpm':
             raise ValueError('unsupported')
-        if kind=='wellness':
+        if kind in ('metrics','auxiliary'):
+            meta=fitarchive.describe(data,report)
+            result=dict(meta,id=digest(data),kind=kind,stamp=report.created or 0)
+        elif kind=='wellness':
             w=wellness.decode(data)
             w['id']=digest(data)
             db.execute('INSERT OR REPLACE INTO wellness_cache VALUES(?,?,?,?,?)',
@@ -293,18 +301,52 @@ def cached(db,path):
                 raise ValueError('damaged')
             name_en, name_de = sports.labels(s.sport, s.sub_sport, s.sport_name)
             fitness,train=wellness.decode_estimates(data)
-            result=dict(id=digest(data),kind=kind,stamp=s.created or s.start or 0,created=s.created,
-                        recorded_stamp=s.start,sport=s.sport,
+            # Strong, local-only device identity for merging a summary and
+            # full recording. Never export the serial number or this digest.
+            identity=fit.find_message(data,0) or {}
+            dev=tuple(identity.get(i) for i in (1,2,3))
+            device_key=digest(json.dumps(dev).encode()) if all(isinstance(v,int) and v>0 for v in dev) else None
+            result=dict(id=digest(data),kind=kind,file_type=report.file_type,stamp=s.created or s.start or 0,created=s.created,
+                        recorded_stamp=s.start,sport=s.sport,derived_summary=report.file_type==20 and report.manufacturer==255 and report.product==0x4f45,
                         sub_sport=s.sub_sport,sport_name=s.sport_name,
                         name_en=name_en,name_de=name_de,
                         metres=s.distance,seconds=s.timer_time,up=s.ascent,
-                        fitness=fitness,training=train)
+                        fitness=fitness,training=train,device_key=device_key,has_records=20 in report.messages)
     except OSError:
         raise
     except Exception as exc:
         result=dict(error=reason(exc))
     db.execute('INSERT OR REPLACE INTO cache VALUES(?,?,?)',(key,signature,json.dumps(result)))
     db.commit()
+    return result
+
+def deduplicate_activities(rows):
+    """Suppress only summary/full pairs with a strong same-device match.
+
+    Preserve both FIT bytes and cache rows, and keep ambiguous matches.
+    Require positive dated duration, same session start and sport, compatible
+    subtype and close duration/distance. No cross-device guessing.
+    """
+    full={}
+    def key(r):
+        if not r.get('device_key') or not r.get('recorded_stamp') or r.get('sport') is None or not r.get('seconds'):
+            return None
+        return (r['device_key'],r['recorded_stamp'],r['sport'])
+    for row in rows:
+        k=key(row)
+        if k and row.get('file_type')==4 and row.get('has_records'):
+            full.setdefault(k,[]).append(row)
+    result=[]
+    for row in rows:
+        k=key(row)
+        matches=[]
+        if k and row.get('file_type')==20:
+            for candidate in full.get(k,[]):
+                if abs(row['seconds']-candidate['seconds'])>1:continue
+                if row.get('sub_sport') is not None and candidate.get('sub_sport') is not None and row['sub_sport']!=candidate['sub_sport']:continue
+                if row.get('metres') is not None and candidate.get('metres') is not None and abs(row['metres']-candidate['metres'])>2:continue
+                matches.append(candidate)
+        if len(matches)!=1:result.append(row)
     return result
 
 def calendar_index(rows,snapshots,wellness_days,scale_dates=None,scale_values=None,bpm_dates=None,bpm_values=None,pulse_dates=None):
@@ -338,6 +380,7 @@ def scan(folder=None):
     notes,rows,snapshots,issues,seen,paths=[],[],[],[],set(),set()
     wellness_days=set()
     wellness_count=0
+    archived=[]
     if not folder and __name__=='__main__':
         for parent in ('/media','/run/media'):
             base=Path(parent)/Path.home().name
@@ -363,6 +406,9 @@ def scan(folder=None):
                         seen.add(row['id'])
                         wellness_days.update(wellness.day_key(t) for t,_,_ in row.get('fitness',[]))
                         wellness_days.update(wellness.day_key(t) for t,_,_,_ in row.get('training',[]))
+                        if row.get('kind') in ('metrics','auxiliary'):
+                            archived.append(dict(row,file=path.name))
+                            continue
                         if row.get('kind')=='wellness':
                             wellness_days.update(row.get('days',[]))
                             wellness_count+=1
@@ -400,12 +446,17 @@ def scan(folder=None):
     # If absent, use a FIT recording timestamp, else place undated files last.
     # A content digest provides stable tie ordering independent of import order.
     date_order=lambda i:(i['stamp'],i['id'])
+    original_count=len(rows)
+    rows=deduplicate_activities(rows)
+    # Never send the device identity fingerprint to the QML view.
+    for row in rows:row.pop('device_key',None)
+    archived.sort(key=date_order,reverse=True)
     rows.sort(key=date_order,reverse=True)
     snapshots.sort(key=date_order,reverse=True)
     today=dt.date.today()
     monday=dt.datetime.combine(today-dt.timedelta(days=today.weekday()),dt.time()).timestamp()
     week=[r for r in rows if monday<=(r['recorded_stamp'] or r['created'] or 0)<=time.time()]
-    return dict(rows=rows,snapshots=snapshots,wellness_days=sorted(wellness_days,reverse=True),wellness_count=wellness_count,calendar_days=calendar_index(rows,snapshots,wellness_days,scale_dates,scale_values,bpm_dates,bpm_values,pulse_dates),manual_pulse_days=sorted(pulse_dates,reverse=True),bpm_days=sorted(bpm_dates,reverse=True),bpm_status=bpm_status,scale_days=sorted(scale_dates,reverse=True),scale_status=scale_status,issues=issues,notes=notes,status='\n'.join(notes+[x['file'] for x in issues[:5]]),
+    return dict(rows=rows,snapshots=snapshots,archive=archived[:300],archive_count=len(archived),summaries_merged=original_count-len(rows),wellness_days=sorted(wellness_days,reverse=True),wellness_count=wellness_count,calendar_days=calendar_index(rows,snapshots,wellness_days,scale_dates,scale_values,bpm_dates,bpm_values,pulse_dates),manual_pulse_days=sorted(pulse_dates,reverse=True),bpm_days=sorted(bpm_dates,reverse=True),bpm_status=bpm_status,scale_days=sorted(scale_dates,reverse=True),scale_status=scale_status,issues=issues,notes=notes,status='\n'.join(notes+[x['file'] for x in issues[:5]]),
                 week=[len(week),sum(r['metres'] or 0 for r in week),sum(r['seconds'] or 0 for r in week)])
 
 def current_cache_path(path,signature):
@@ -483,12 +534,13 @@ def period_stats(mode,anchor):
         for path,signature,raw in db.execute('SELECT path,signature,result FROM cache'):
             try:
                 r=json.loads(raw)
-                if (r.get('kind')!='activity' or not first<=r.get('stamp',0)<end
+                if (r.get('kind')!='activity' or not r.get('stamp',0)
                         or r['id'] in seen or not current_cache_path(path,signature)):
                     continue
                 rows.append(dict(r,day=wellness.day_key(r['stamp'])));seen.add(r['id'])
             except (TypeError,ValueError,KeyError):
                 continue
+        rows=[r for r in deduplicate_activities(rows) if first<=r.get('stamp',0)<end]
         fitness_files=cached_fitness(db)
         scale_rows,scale_conflicts,scale_status=selected_scale_history(db)
         scale_result=dict(scale.period_health(mode,start,stop,scale_rows,scale_conflicts),**scale_status)
@@ -516,6 +568,22 @@ def period_stats(mode,anchor):
     result['bpm']=bpm_result
     result['manual_pulse']=pulse_result
     return result
+
+def archive_detail(activity):
+    if not isinstance(activity,str) or not re.fullmatch(r'[0-9a-f]{64}',activity):
+        return {'error':True}
+    with database(INBOX.parent) as db:
+        for path,signature,raw in db.execute('SELECT path,signature,result FROM cache'):
+            try:
+                row=json.loads(raw)
+                if row.get('id')!=activity or row.get('kind') not in ('metrics','auxiliary') or not current_cache_path(path,signature):continue
+                data=read(Path(path))
+                if digest(data)==activity:return fitarchive.detail(data)
+            except (OSError,ValueError,fit.FitError):continue
+    return {'error':True}
+
+def request_diagnostics():
+    return diagnostics.request(INBOX.parent)
 
 def request_report(mode,anchor,german):
     """Request a local PDF export from the independent Downloads helper."""
@@ -567,14 +635,14 @@ def state():
         live=get(db,'live',{})
         if time.time()-live.get('heartbeat',0)>STALE:
             live={'code':'offline'}
-        for key in ('heartbeat','progress','issues'):
+        for key in ('heartbeat','progress','issues','archived_candidates','activity_candidates','issue_groups','file_catalog'):
             live.pop(key,None)
         ble=get(db,'ble_live',{})
         if time.time()-ble.get('heartbeat',0)>STALE:
             ble={'code':'helper-offline','devices':[],'auto':get(db,'ble_auto')}
         ble.pop('heartbeat',None)
         ble['pending']=bool(get(db,'ble_request'))
-        return dict(live=live,usb_pending=bool(get(db,'request')),ble=ble,ble_last=get(db,'ble_last',{}),export_last=get(db,'export_last',{}),report_export=report_export.status(db),gpx=gpx.status(db),gpx_ble=gpx.ble_status(db),prefs=get(db,'prefs',{}),
+        return dict(live=live,usb_attempt=usb_jobs.status(db),usb_pending=bool(get(db,'request')),ble=ble,ble_last=get(db,'ble_last',{}),ble_probe_last=get(db,'ble_probe_last',{}),ble_history_last=get(db,'ble_history_last',{}),ble_legacy_history_last=get(db,'ble_legacy_history_last',{}),ble_activity_test_last=get(db,'ble_activity_test_last',{}),ble_activity_link_last=get(db,'ble_activity_link_last',{}),ble_explore_last=get(db,'ble_explore_last',{}),export_last=get(db,'export_last',{}),report_export=report_export.status(db),diagnostics_export=diagnostics.status(db),gpx=gpx.status(db),gpx_ble=gpx.ble_status(db),prefs=get(db,'prefs',{}),
                     trusted=[dict(id=i,label=l) for i,l in db.execute('SELECT id,label FROM devices WHERE trusted=1')],
                     free=round(shutil.disk_usage(DATA).free/2**30,2),
                     revision=get(db,'revision',0),last=get(db,'last',{}))
@@ -594,19 +662,21 @@ def change(key,value):
                 return False
             put(db,'export_last',{'id':value,'code':'export-pending'})
             put(db,'export_request',[value,time.time()])
-        elif key in ('ble_sync','ble_verify','ble_recovery','ble_standard','ble_auto','ble_stop_auto'):
+        elif key in ('ble_sync','ble_verify','ble_recovery','ble_standard','ble_fileaccess_probe','ble_history','ble_legacy_history','ble_activity_test','ble_activity_link','ble_explore_history','ble_auto','ble_stop_auto'):
             if key=='ble_stop_auto':
                 put(db,'ble_auto',None)
                 return True
             ble=get(db,'ble_live',{})
             if time.time()-ble.get('heartbeat',0)>STALE or value not in [d.get('id') for d in ble.get('devices',[]) if fit_sync_device(d)]:
                 return False
+            if key in ('ble_fileaccess_probe','ble_history','ble_legacy_history','ble_activity_test','ble_activity_link','ble_explore_history') and not any(d.get('id')==value and (d.get('group') or device_group(d.get('name')))=='watch' and fit_sync_device(d) for d in ble.get('devices',[])):
+                return False
             if key=='ble_auto':
                 put(db,'ble_auto',value)
             else:
                 if ble.get('code') in gpx.BLE_BUSY or get(db,'gpx_ble_last',{}).get('code') in gpx.ACTIVE or get(db,'ble_request'):
                     return False
-                put(db,'ble_request',[value,{'ble_verify':'verify','ble_recovery':'recovery','ble_standard':'standard'}.get(key,'sync'),time.time()])
+                put(db,'ble_request',[value,{'ble_verify':'verify','ble_recovery':'recovery','ble_standard':'standard','ble_fileaccess_probe':'fileaccess-probe','ble_history':'history','ble_legacy_history':'legacy-history','ble_activity_test':'activity-test','ble_activity_link':'activity-link','ble_explore_history':'explore-history'}.get(key,'sync'),time.time()])
         elif key=='forget':
             db.execute('UPDATE devices SET trusted=0 WHERE id=?',(value,))
         else:
@@ -617,7 +687,7 @@ def change(key,value):
                 db.execute('UPDATE devices SET trusted=1 WHERE id=?',(value,))
             elif key in ('sync','verify'):
                 if get(db,'gpx_last',{}).get('code') in gpx.ACTIVE or live.get('code') in ('reading','importing') or get(db,'request'):return False
-                put(db,'request',[value,key])
+                usb_jobs.enqueue(db,live,key)
             else:
                 return False
     return True

@@ -161,6 +161,20 @@ class MassTests(unittest.TestCase):
         self.assertEqual(meta['firmware'],'1.00')
         self.assertEqual(groups[0][0].name,'run.FIT')
         self.assertEqual(w.ingest(groups,w.copy_file),(1,0))
+    def test_pendinghd_activity_import_is_read_only(self):
+        activity=self.make_fit(self.mountpoint,'Garmin/Activity/PendingHD')
+        # Other subfolders are not searched.
+        self.make_fit(self.mountpoint,'Garmin/Activity/Other')
+        with patch.object(mass,'ensure_mounted',return_value=[mass.Mounted(self.v,self.mountpoint,True)]),patch.object(mass,'current_volume',return_value=True):
+            groups=mass.groups(self.alias)
+        entries=[e for group in groups for e in group]
+        self.assertEqual(len(entries),1)
+        self.assertIn('PendingHD',entries[0].store)
+        self.assertEqual(w.ingest(groups,w.copy_file),(1,0))
+        self.assertEqual(w.ingest(groups,w.copy_file),(0,0))
+        self.assertEqual((activity/'run.FIT').read_bytes(),sample)
+        self.assertEqual(len(mobile.scan()['rows']),1)
+
     def test_no_fit_activity_folder(self):
         with patch.object(mass,'ensure_mounted',return_value=[mass.Mounted(self.v,self.mountpoint,True)]),patch.object(mass,'current_volume',return_value=True):
             with self.assertRaisesRegex(mass.MassError,'folder'):

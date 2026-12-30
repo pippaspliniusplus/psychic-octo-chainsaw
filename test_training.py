@@ -191,8 +191,7 @@ class TrainingTests(unittest.TestCase):
     def test_unrelated_user_metrics_and_untimed_not_wellness(self):
         a=stamp('2026-01-01')
         for bad in (timed(79,a,[(1,2,u8(36))]),load_history(None,7,300),load_history(a,255,65535)):
-            with self.assertRaisesRegex(ValueError,'unsupported'):
-                oecommon.validate(dated_fit(44,a,bad))
+            self.assertEqual(oecommon.validate(dated_fit(44,a,bad)),'metrics')
         self.assertEqual(oecommon.validate(dated_fit(44,a,echo(79,a,8,120))),'wellness')
 
     def test_ble_existing_metrics_type_imports_training(self):

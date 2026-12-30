@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read-only Garmin importer. Only the supervisor enumerates USB while idle."""
 import fcntl
+from contextlib import contextmanager
 import os
 import resource
 import shutil
@@ -13,10 +14,12 @@ from urllib.parse import unquote
 from direct import connect, Entry
 import mass
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from oecommon import import_target,DATA,LIMIT,database,digest,get,put,read,reason,validate,device_group
+from oecommon import import_target,DATA,LIMIT,database,digest,get,put,read,reason,validate,device_group,fit_metadata,import_folders
 import xmldevice
 import gpx
 import gpx_usb
+from diagnostics import Findings,UniquePayloads
+import usb_jobs
 
 INBOX=DATA/'inbox'
 IDLE=180
@@ -41,7 +44,7 @@ def devices():
         except (OSError,ValueError):
             continue
 
-def mounted(bus,addr,serial='',meta=None):
+def mounted(bus,addr,serial='',meta=None,recover=False):
     base=Path(os.environ.get('XDG_RUNTIME_DIR',f'/run/user/{os.getuid()}'))/'gvfs'
     exact=[]
     named=[]
@@ -78,54 +81,102 @@ def mounted(bus,addr,serial='',meta=None):
                         meta['space']=round(space.free/2**30,2)
                 except OSError:
                     pass
-            for folder in garmin.iterdir():
-                if folder.is_symlink() or not folder.is_dir() or folder.name.lower() not in ('activity','activities','hsa','monitor','monitoring','sleep','hrvstatus','metrics'):
-                    continue
+            from fitpaths import directories
+            for folder in directories(store,recover):
                 entries=[]
-                source=str(store.relative_to(volume))+('' if folder.name.lower()=='activity' else '/'+folder.name)
+                source=str(store.relative_to(volume))+'/'+str(folder.relative_to(store))
                 for p in folder.iterdir():
-                    if not p.is_symlink() and p.is_file():
+                    if not p.is_symlink() and p.is_file() and p.stat().st_dev==store.stat().st_dev:
                         st=p.stat()
                         entries.append(Entry(p.name,st.st_size,p,source,st.st_mtime_ns))
                 yield entries
+
 
 def copy_file(entry,out):
     out.write(read(entry.ref))
 
 def progress(**fields):
     with database(DATA) as db:
+        db.execute('BEGIN IMMEDIATE')
         state=get(db,'live',{})
-        state.update(fields,progress=time.time())
+        state.update(fields,progress=time.time(),helper_build=usb_jobs.BUILD)
         put(db,'live',state)
+        job=get(db,'usb_attempt',{})
+        if job.get('code')=='running':
+            job.update({k:v for k,v in fields.items() if k in usb_jobs.PROGRESS})
+            put(db,'usb_attempt',job)
+
+@contextmanager
+def file_limit():
+    # Keep the cap on device-supplied payloads, NOT on SQLite and its journal.
+    # A large existing wellness database may already exceed LIMIT.
+    previous=resource.getrlimit(resource.RLIMIT_FSIZE)
+    soft=LIMIT if previous[0]==resource.RLIM_INFINITY else min(LIMIT,previous[0])
+    resource.setrlimit(resource.RLIMIT_FSIZE,(soft,previous[1]))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE,previous)
 
 def ingest(groups,fetch,identity='',force=False,model=''):
     entries=[e for group in groups for e in group if e.name.lower().endswith('.fit')]
     added=failed=skipped=0
-    activities_added=snapshots_added=wellness_added=bpm_added=0
-    issues=[]
+    kinds=('activity','snapshot','wellness','bpm','metrics','auxiliary')
+    def count_row():
+        return dict(total=0,failed=0,ignored=0,unrecognized=0,**{k+'_'+state:0 for k in kinds for state in ('added','known')})
+    catalog={}
+    counts=count_row()
+    findings=Findings()
+    unique=UniquePayloads()
+    candidates=[]
     last=0
+    def classify(data,kind,e,known,row):
+        unique.add(digest(data),kind,not known)
+        for target in (counts,row):
+            target[kind+('_known' if known else '_added')]+=1
+        if kind in ('metrics','auxiliary'):
+            findings.archive(data,dict(file=e.name,folder=e.store,kind=kind,known=known,**fit_metadata(data)))
+        if kind in ('activity','snapshot') and len(candidates)<24:
+            candidates.append(dict(file=e.name,folder=e.store,kind=kind,known=known,**fit_metadata(data)))
     with database(DATA) as db:
         for index,e in enumerate(sorted(entries,key=lambda x:x.name,reverse=True)):
             if time.monotonic()-last>1 or index==0:
                 progress(code='importing',count=index,total=len(entries),added=added,phase='copying')
                 last=time.monotonic()
             source=e.store+'/'+e.name
+            row=catalog.setdefault(e.store,count_row())
+            row['total']+=1
+            counts['total']+=1
             signature=f'{e.size}:{e.modified}'
             if identity and e.modified and not force:
                 previous=db.execute('SELECT digest FROM transfers WHERE device=? AND source=? AND signature=?',
                                     (identity,source,signature)).fetchone()
                 if previous:
-                    candidates=[folder/(previous[0]+'.fit') for folder in (INBOX,INBOX/'BloodPressure') if not folder.is_symlink()]
-                    if any(not dest.is_symlink() and dest.is_file() and dest.stat().st_size==e.size for dest in candidates):
+                    # Do not let an old size-only checkpoint mask an activity
+                    # or report a stale classification. Check the actual inbox.
+                    local=None
+                    for folder in import_folders(INBOX):
+                        if INBOX.is_symlink() or folder.is_symlink():continue
+                        try:
+                            raw=read(folder/(previous[0]+'.fit'))
+                            if len(raw)==e.size and digest(raw)==previous[0]:
+                                local=(raw,validate(raw))
+                                break
+                        except (OSError,ValueError):
+                            continue
+                    if local is not None:
+                        classify(*local,e,True,row)
                         skipped+=1
                         continue
             if shutil.disk_usage(DATA).free<LIMIT+64*1024**2:
                 raise RuntimeError('storage')
+            data=None
             try:
                 if not 0<e.size<=LIMIT:
                     raise ValueError('size')
                 with tempfile.NamedTemporaryFile(dir=DATA,prefix='.oe-part-') as out:
-                    fetch(e,out)
+                    with file_limit():
+                        fetch(e,out)
                     out.seek(0)
                     data=out.read(LIMIT+1)
                     if len(data)!=e.size:
@@ -136,36 +187,47 @@ def ingest(groups,fetch,identity='',force=False,model=''):
                     try:
                         os.link(out.name,dest)
                         added+=1
-                        if kind=='snapshot':
-                            snapshots_added+=1
-                        elif kind=='wellness':
-                            wellness_added+=1
-                        elif kind=='bpm':
-                            bpm_added+=1
-                        else:
-                            activities_added+=1
+                        known=False
                     except FileExistsError:
                         if digest(read(dest))!=key:
                             raise ValueError('damaged')
                         skipped+=1
+                        known=True
+                    classify(data,kind,e,known,row)
             except Exception as exc:
-                failed+=1
-                if len(issues)<100:
-                    issues.append(dict(file=e.name,code=reason(exc)))
+                issue=dict(file=e.name,folder=e.store,code=reason(exc))
+                if data is not None and len(data)<=LIMIT:
+                    issue.update(fit_metadata(data))
+                state=findings.record(issue)
+                row[state]+=1
+                counts[state]+=1
+                failed+=state=='failed'
                 continue
             if identity:
                 db.execute('INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)',
                            (identity,source,signature,key,time.time()))
             put(db,'revision',str(time.time_ns()))
             db.commit()
-        result=dict(added=added,failed=failed,skipped=skipped,issues=issues,activities_added=activities_added,snapshots_added=snapshots_added,wellness_added=wellness_added,bpm_added=bpm_added,
-                    total=len(entries),count=len(entries),finished=int(time.time()),group=device_group(model),model=model)
+        result=dict(added=added,failed=failed,skipped=skipped,**findings.payload(),**unique.report(),
+                    activities_added=counts['activity_added'],activities_known=counts['activity_known'],
+                    snapshots_added=counts['snapshot_added'],snapshots_known=counts['snapshot_known'],
+                    wellness_added=counts['wellness_added'],wellness_known=counts['wellness_known'],
+                    bpm_added=counts['bpm_added'],bpm_known=counts['bpm_known'],
+                    metrics_added=counts['metrics_added'],metrics_known=counts['metrics_known'],
+                    auxiliary_added=counts['auxiliary_added'],auxiliary_known=counts['auxiliary_known'],
+                    file_catalog=[dict(folder=k,**v) for k,v in sorted(catalog.items())[:512]],
+                    catalog_folder_count=len(catalog),activity_candidates=candidates,
+                    recovery_scan=bool(force),total=len(entries),count=len(entries),finished=int(time.time()),group=device_group(model),model=model)
+        job=get(db,'usb_attempt',{})
+        if job.get('code')=='running':
+            result['attempt_token']=job['token']
+        result['helper_build']=usb_jobs.BUILD
         put(db,'last',result)
-    progress(code='done',phase='complete',**result)
+    progress(code='done',phase='complete',**{k:v for k,v in result.items() if k not in ('issues','archived_candidates','activity_candidates','file_catalog','issue_groups','attempt_token')})
     return added,failed
 
+
 def worker(identity,force):
-    resource.setrlimit(resource.RLIMIT_FSIZE,(LIMIT,LIMIT))
     found=list(devices())
     if len(found)!=1 or found[0]['id']!=identity:
         raise RuntimeError('ambiguous')
@@ -180,20 +242,29 @@ def worker(identity,force):
     if d.get('transport')=='mass':
         progress(backend='Mass storage',phase='detecting')
         usb=mass.usb_device(bus,addr)
-        groups=mass.groups(usb,lambda phase:progress(backend='Mass storage',phase=phase),meta)
+        groups=mass.groups(usb,lambda phase:progress(backend='Mass storage',phase=phase),meta,recover=force)
         run(groups,lambda entry,out:mass.fetch(usb,entry,out,read,(bus,addr)),'Mass storage')
         return
     progress(backend='MTP',phase='detecting')
-    groups=list(mounted(bus,addr,d['serial'] if d['stable'] else '',meta))
+    groups=list(mounted(bus,addr,d['serial'] if d['stable'] else '',meta,recover=force))
     if groups:
         run(groups,copy_file,'GVfs')
     else:
         progress(backend='libmtp',phase='opening')
-        with connect(bus,addr,meta) as (groups,fetch):
+        with connect(bus,addr,meta,recover=force) as (groups,fetch):
             progress(backend='libmtp',phase='listing')
             run(list(groups),fetch,'libmtp')
 
 def supervise(device,force):
+    # Nonzero exits, including crashes before worker exception handling, must
+    # surface as a durable failed attempt rather than the old successful scan.
+    try:
+        return supervise_worker(device,force)
+    except Exception as exc:
+        progress(code='worker-exit',error_class=type(exc).__name__)
+        return False
+
+def supervise_worker(device,force):
     progress(code='reading',count=0,total=0,phase='detecting')
     with subprocess.Popen([sys.executable,'-B',__file__,'--worker',device['id'],str(int(force))]) as proc:
         while proc.poll() is None:
@@ -202,22 +273,46 @@ def supervise(device,force):
                 break
             except subprocess.TimeoutExpired:
                 with database(DATA) as db:
+                    db.execute('BEGIN IMMEDIATE')
                     live=get(db,'live',{})
                     live['heartbeat']=time.time()
                     put(db,'live',live)
                 if time.time()-live.get('progress',0)>IDLE:
                     proc.kill()
                     proc.wait()
-                    progress(code='timeout')
+                    progress(code='timeout',exit_code=proc.returncode)
                     return False
                 if [(d['id'],d['bus'],d['addr']) for d in devices()]!=[(device['id'],device['bus'],device['addr'])]:
                     proc.kill()
                     proc.wait()
-                    progress(code='disconnected')
+                    progress(code='disconnected',exit_code=proc.returncode)
                     return False
-        if proc.returncode<0:
-            progress(code='error')
-        return proc.returncode==0
+        if proc.returncode!=0:
+            with database(DATA) as db:
+                live=get(db,'live',{})
+            # Preserve a specific worker error if the child recorded one.
+            if live.get('code') not in usb_jobs.ERRORS:
+                progress(code='worker-exit',exit_code=proc.returncode)
+            else:
+                progress(exit_code=proc.returncode)
+            return False
+        return True
+
+def run_attempt(device,job):
+    ok=supervise(device,job['mode']=='verify')
+    with database(DATA) as db:
+        db.execute('BEGIN IMMEDIATE')
+        live=get(db,'live',{})
+        result=get(db,'last',{})
+        if result.get('attempt_token')==job['token']:
+            usb_jobs.finish(db,job,'done',finished_import=result['finished'],
+                            count=result.get('count',0),total=result.get('total',0),added=result.get('added',0),phase='complete')
+            put(db,'live',dict(live,code='done',phase='complete'))
+            return True
+        error='no-result' if ok else live.get('code','worker-exit')
+        usb_jobs.finish(db,job,'failed',error,**{k:v for k,v in live.items() if k in usb_jobs.PROGRESS})
+        if ok:put(db,'live',dict(live,code='no-result'))
+        return False
 
 def gpx_worker(job_id):
     with database(DATA) as db:
@@ -251,6 +346,7 @@ def supervise_gpx(job):
             try:proc.wait(timeout=4)
             except subprocess.TimeoutExpired:
                 with database(DATA) as db:
+                    db.execute('BEGIN IMMEDIATE')
                     live=get(db,'live',{})
                     live['heartbeat']=time.time()
                     put(db,'live',live)
@@ -273,7 +369,9 @@ def watch():
     with (DATA/'mtp.lock').open('w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         with database(DATA) as db:
+            db.execute('BEGIN IMMEDIATE')
             gpx.reset(db)
+            usb_jobs.reset(db)
         previous=None
         completed=False
         retry=0
@@ -294,9 +392,6 @@ def watch():
             with database(DATA) as db:
                 db.execute('BEGIN IMMEDIATE')
                 live={} if changed else get(db,'live',{})
-                request=get(db,'request')
-                put(db,'request',None)
-                manual=bool(d and request and request[0]==d['id'])
                 trusted=False
                 if not d:
                     live={'code':'ambiguous' if found else 'waiting'}
@@ -309,15 +404,23 @@ def watch():
                         trusted=bool(db.execute('SELECT trusted FROM devices WHERE id=?',(d['id'],)).fetchone()[0])
                     live['trusted']=trusted
                 live['heartbeat']=time.time()
+                live['helper_build']=usb_jobs.BUILD
                 put(db,'live',live)
                 put(db,'gpx_heartbeat',time.time())
                 put(db,'gpx_files',staged)
                 put(db,'gpx_folder_error',folder_error)
                 job=gpx.claim(db,d)
+                scan_job=None if job else usb_jobs.claim(db,d,len(found))
+                if not job and not scan_job and not get(db,'request') and trusted and not completed and time.time()>=retry:
+                    scan_job=usb_jobs.start(db,usb_jobs.make(d,'auto'))
+                if scan_job:
+                    for key in ('error_class','errno','exit_code'):
+                        live.pop(key,None)
+                    put(db,'live',dict(live,code='reading',phase='detecting',count=0,total=0,progress=time.time()))
             if job:
                 supervise_gpx(job)
-            elif manual or (trusted and not completed and time.time()>=retry):
-                completed=supervise(d,manual and request[1]=='verify')
+            elif scan_job:
+                completed=run_attempt(d,scan_job)
                 retry=time.time()+30
                 for p in DATA.glob('.oe-part-*'):
                     p.unlink(missing_ok=True)
@@ -330,7 +433,7 @@ if __name__=='__main__':
         try:
             worker(sys.argv[2],sys.argv[3]=='1')
         except Exception as e:
-            progress(code=str(e) if str(e) in ('storage','ambiguous','folder','missing-mtp','direct-64bit','mass-no-block','mass-mount-required','mass-mount-failed','mass-unreadable','disconnected','mtp-no-device','mtp-open-failed','mtp-storage-failed') else 'error')
+            progress(code=str(e) if str(e) in usb_jobs.ERRORS else 'error',error_class=type(e).__name__,errno=getattr(e,'errno',None))
             print(type(e).__name__, str(e) if isinstance(e,(RuntimeError,ValueError)) else (getattr(e,'strerror',None) or 'I/O error'),flush=True)
             sys.exit(1)
     elif sys.argv[1:2]==['--gpx-worker']:

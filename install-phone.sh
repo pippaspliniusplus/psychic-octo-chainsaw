@@ -13,7 +13,7 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || exit 2
 command -v click >/dev/null || { echo "Ubuntu Touch click command is required." >&2; exit 1; }
-pkg=openexpress.private_0.35.0_all.click
+pkg=openexpress.private_0.43.0_all.click
 test -f "$pkg" || { echo "Extract the complete release ZIP including the Click file." >&2; exit 1; }
 click framework list | grep -F ubuntu-touch-24.04-1.x >/dev/null || {
     echo "This release requires the Ubuntu Touch 24.04-1.x framework." >&2

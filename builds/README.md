@@ -1,11 +1,21 @@
 # openExpress-UT development builds
 
-**Latest: 0.35.0** — unsigned experimental release. The Instinct 2S Solar active/pending Bluetooth session completed successfully on hardware in 0.34.0 (14 supported FIT entries); 0.35.0 makes this session the default for this model. Specific overnight health readings, the new default and automatic sync remain to be verified on-device. GPSMAP 66i USB GPX imports have been tested on hardware; Bluetooth pairing completion and file transfer remain unverified. Read the [release notes](../CHANGELOG.md) and [Bluetooth limitations](../GPX-BLUETOOTH.md).
+**Latest development build: 0.43.0.** All archived versions are experimental and unsigned. Back up your private app data before upgrading. Historical packages are provided for reference, not as recommendations to downgrade.
 
-For installation download the complete ZIP (source, helper scripts, documentation, and Click package), extract it, and run `bash install-phone.sh` on your Ubuntu Touch phone. A standalone Click only updates the UI, not the helper services. See the [installation guide](../README.md). Older development builds are provided for historical reference; use the latest version for continued testing, and back up your data before changing versions.
+Download the complete ZIP, extract it, and follow the version-specific README. For recent versions use `bash install-phone.sh` on Ubuntu Touch; a standalone Click does not upgrade helper services. Version 0.39.0 has a reported startup crash; use 0.39.1 or later. Bluetooth historical import remains unresolved in 0.43.0.
 
-| Version | Complete ZIP | Click package | SHA-256 |
+| Version | Complete source / installer ZIP | Click package | SHA-256 |
 |---|---|---|---|
+| 0.43.0 | [ZIP](0.43.0/openExpress-UT-0.43.0.zip) | [Click](0.43.0/openexpress.private_0.43.0_all.click) | [Checksums](0.43.0/SHA256SUMS) |
+| 0.42.0 | [ZIP](0.42.0/openExpress-UT-0.42.0.zip) | [Click](0.42.0/openexpress.private_0.42.0_all.click) | [Checksums](0.42.0/SHA256SUMS) |
+| 0.41.0 | [ZIP](0.41.0/openExpress-UT-0.41.0.zip) | [Click](0.41.0/openexpress.private_0.41.0_all.click) | [Checksums](0.41.0/SHA256SUMS) |
+| 0.40.0 | [ZIP](0.40.0/openExpress-UT-0.40.0.zip) | [Click](0.40.0/openexpress.private_0.40.0_all.click) | [Checksums](0.40.0/SHA256SUMS) |
+| 0.39.2 | [ZIP](0.39.2/openExpress-UT-0.39.2.zip) | [Click](0.39.2/openexpress.private_0.39.2_all.click) | [Checksums](0.39.2/SHA256SUMS) |
+| 0.39.1 | [ZIP](0.39.1/openExpress-UT-0.39.1.zip) | [Click](0.39.1/openexpress.private_0.39.1_all.click) | [Checksums](0.39.1/SHA256SUMS) |
+| 0.39.0 | [ZIP](0.39.0/openExpress-UT-0.39.0.zip) | [Click](0.39.0/openexpress.private_0.39.0_all.click) | [Checksums](0.39.0/SHA256SUMS) |
+| 0.38.0 | [ZIP](0.38.0/openExpress-UT-0.38.0.zip) | [Click](0.38.0/openexpress.private_0.38.0_all.click) | [Checksums](0.38.0/SHA256SUMS) |
+| 0.37.0 | [ZIP](0.37.0/openExpress-UT-0.37.0.zip) | [Click](0.37.0/openexpress.private_0.37.0_all.click) | [Checksums](0.37.0/SHA256SUMS) |
+| 0.36.0 | [ZIP](0.36.0/openExpress-UT-0.36.0.zip) | [Click](0.36.0/openexpress.private_0.36.0_all.click) | [Checksums](0.36.0/SHA256SUMS) |
 | 0.35.0 | [ZIP](0.35.0/openExpress-UT-0.35.0.zip) | [Click](0.35.0/openexpress.private_0.35.0_all.click) | [Checksums](0.35.0/SHA256SUMS) |
 | 0.34.0 | [ZIP](0.34.0/openExpress-UT-0.34.0.zip) | [Click](0.34.0/openexpress.private_0.34.0_all.click) | [Checksums](0.34.0/SHA256SUMS) |
 | 0.33.0 | [ZIP](0.33.0/openExpress-UT-0.33.0.zip) | [Click](0.33.0/openexpress.private_0.33.0_all.click) | [Checksums](0.33.0/SHA256SUMS) |
@@ -43,3 +53,6 @@ For installation download the complete ZIP (source, helper scripts, documentatio
 | 0.4.2 | [ZIP](0.4.2/openExpress-UT-0.4.2.zip) | [Click](0.4.2/openexpress.private_0.4.2_all.click) | [Checksums](0.4.2/SHA256SUMS) |
 | 0.4.1 | [ZIP](0.4.1/openExpress-UT-0.4.1.zip) | [Click](0.4.1/openexpress.private_0.4.1_all.click) | [Checksums](0.4.1/SHA256SUMS) |
 | 0.4.0 | [ZIP](0.4.0/openExpress-UT-0.4.0.zip) | [Click](0.4.0/openexpress.private_0.4.0_all.click) | [Checksums](0.4.0/SHA256SUMS) |
+| 0.3.0 | [ZIP](0.3.0/openExpress-UT-0.3.0.zip) | [Click](0.3.0/openexpress.private_0.3.0_all.click) | [Checksums](0.3.0/SHA256SUMS) |
+| 0.2.0 | [ZIP](0.2.0/openExpress-UT-0.2.0.zip) | [Click](0.2.0/openexpress.private_0.2.0_all.click) | [Checksums](0.2.0/SHA256SUMS) |
+| 0.1.0 | [ZIP](0.1.0/openExpress-UT-0.1.0.zip) | [Click](0.1.0/openexpress.private_0.1.0_all.click) | [Checksums](0.1.0/SHA256SUMS) |

@@ -370,7 +370,7 @@ class BlueZ:
             if acquired:trace(scan_state='released',scan_target_seen=seen)
 
     @contextmanager
-    def resolved_link(self,device,tick,trace=lambda **kw:None,keep=False,scan_release=None):
+    def resolved_link(self,device,tick,trace=lambda **kw:None,keep=False,scan_release=None,scan_watch=False):
         """One bounded async Connect, verifying independent BlueZ link properties."""
         path=device['path']
         d=self.interface(path,DEVICE)
@@ -395,7 +395,7 @@ class BlueZ:
                     if time.monotonic()>=bond_deadline:raise ProtocolError('link-properties-timeout') from exc
                     time.sleep(.45)
                 else:break
-            if device.get('gps') and not info.get('Connected') and scan_release is None:
+            if (device.get('gps') or scan_watch) and not info.get('Connected') and scan_release is None:
                 # Scan before Connect, keep our own scan session active until
                 # BlueZ reports a verified link and resolved services.
                 scan.enter_context(self.scan_assist(device,str(info.get('Adapter','')),tick,trace))
@@ -526,11 +526,11 @@ class BlueZ:
                 break
             self.loop.iteration(False)
     @contextmanager
-    def connect(self,device,tick,mode="auto",trace=lambda **kw:None,scan_release=None):
+    def connect(self,device,tick,mode="auto",trace=lambda **kw:None,scan_release=None,scan_watch=False):
         path=device['path']
         if mode not in ('auto','ml-rx','ml-tx','legacy'):
             raise ProtocolError('unsupported-protocol')
-        with self.resolved_link(device,tick,trace,scan_release=scan_release) as (d,props,info):
+        with self.resolved_link(device,tick,trace,scan_release=scan_release,**({'scan_watch':True} if scan_watch else {})) as (d,props,info):
             chars={}
             objects=self.objects()
             for p,ifs in objects.items():
@@ -676,6 +676,88 @@ class Transport:
                 return packet
             if packet[0]==self.handle and len(packet)>1:
                 return packet[1:]
+    def read_pipe(self,transfer_handle,expected,window,on_gfdi,deadline):
+        """Read a single reliable Multi-Link pipe; never write a user file.
+
+        Control packets keep the existing GFDI handle alive. In-order MLR
+        fragments are acknowledged cumulatively; a duplicate is not appended.
+        A device close plus exact bounded length is required before import.
+        """
+        import zlib
+        if not self.multilink or self.handle is None or self.client is None:
+            raise ProtocolError('unsupported-protocol')
+        if not 0<expected<=16*1024**2:raise ProtocolError('bad-size')
+        service=0x2018
+        key=struct.pack('<QH',self.client,service)
+        self.write_control(b'\0\0'+key+b'\x02')
+        handle=None
+        registered=False
+        configured=False
+        rxseq=0
+        data=bytearray()
+        inflater=zlib.decompressobj(window) if window else None
+        wire_count=0
+        closed=False
+        def header(req,seq):
+            return bytes((0x80|(handle<<4)|(req>>2),((req&3)<<6)|seq))
+        try:
+            while time.monotonic()<deadline:
+                pkt=self.packet(deadline)
+                if pkt[:12]==b'\0\1'+key:
+                    if registered or len(pkt)<14:raise ProtocolError('registration-rejected')
+                    if pkt[12]!=0:raise ProtocolError({2:'authentication',3:'busy-watch'}.get(pkt[12],'registration-rejected'))
+                    raw_handle=pkt[13]
+                    reliable=bool(pkt[14]) if len(pkt)>14 else bool(raw_handle&0x80)
+                    if not reliable or not raw_handle&0x80 or raw_handle&0x78:
+                        raise ProtocolError('unsupported-protocol')
+                    handle=raw_handle&7
+                    if self.handle&0x80 and (self.handle>>4)&7==handle:raise ProtocolError('unsupported-protocol')
+                    registered=True
+                    self.write(header(0,0)+b'\0\0'+struct.pack('<I',transfer_handle))
+                    continue
+                if registered and pkt[:12] in (b'\0\3'+key,b'\0\2'+key):
+                    if len(pkt)<13 or pkt[12] not in (handle,0x80|handle):
+                        raise ProtocolError('bad-frame')
+                    if pkt[1]==2:self.write_control(b'\0\3'+key+bytes((pkt[12],0)))
+                    closed=True
+                    break
+                if pkt[0]==self.handle and len(pkt)>1 and (not registered or not (pkt[0]&0x80 and (pkt[0]>>4)&7==handle)):
+                    on_gfdi(pkt[1:])
+                    continue
+                if not registered or len(pkt)<2 or not pkt[0]&0x80 or (pkt[0]>>4)&7!=handle:
+                    continue
+                payload=pkt[2:]
+                # Empty frames carry ACKs only; no file bytes or receive
+                # sequence advancement. The initial configure reply has data.
+                if not payload:continue
+                seq=pkt[1]&63
+                if seq!=rxseq:
+                    self.write(header(rxseq,0))
+                    continue
+                if not configured:
+                    if len(payload)!=3 or payload!=b'\0\0\0':
+                        raise ProtocolError('download-rejected')
+                    configured=True
+                else:
+                    wire_count+=len(payload)
+                    if wire_count>expected+max(65536,expected//8):raise ProtocolError('bad-size')
+                    try:
+                        decoded=inflater.decompress(payload,expected-len(data)+1) if inflater else payload
+                    except zlib.error as exc:raise ProtocolError('bad-transfer') from exc
+                    data.extend(decoded)
+                    if len(data)>expected or (inflater and (inflater.unused_data or inflater.unconsumed_tail)):
+                        raise ProtocolError('bad-transfer')
+                rxseq=(rxseq+1)&63
+                self.write(header(rxseq,0))
+            if not closed:raise ProtocolError('timeout')
+            if not configured or len(data)!=expected or (inflater and not inflater.eof):
+                raise ProtocolError('bad-transfer')
+            return bytes(data)
+        finally:
+            if registered and not closed:
+                try:self.write_control(b'\0\2'+key+bytes((0x80|handle,)))
+                except Exception:pass
+
     def close(self):
         if self.handle is not None:
             try:

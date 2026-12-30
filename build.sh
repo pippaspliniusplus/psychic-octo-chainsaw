@@ -1,6 +1,7 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
+LC_ALL=C python3 -B test_qml_startup.py
 python3 -B test.py
 python3 -B test_mtp.py
 python3 -B test_release.py
@@ -8,6 +9,13 @@ python3 -B test_ble.py
 python3 -B test_pairing.py
 python3 -B test_dependencies.py
 python3 -B test_mass.py
+python3 -B test_usb_lifecycle.py
+python3 -B test_history.py
+python3 -B test_v039.py
+python3 -B test_v040.py
+python3 -B test_v041.py
+python3 -B test_v042.py
+python3 -B test_v043.py
 python3 -B test_sports.py
 python3 -B test_health.py
 python3 -B test_wellness.py
@@ -52,7 +60,7 @@ PY
 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$tmp/control" -czf "$tmp/control.tar.gz" .
 echo 2.0 > "$tmp/debian-binary"
 echo 0.4 > "$tmp/_click-binary"
-out="$PWD/openexpress.private_0.35.0_all.click"
+out="$PWD/openexpress.private_0.43.0_all.click"
 (cd "$tmp" && ar rcD package.click debian-binary _click-binary control.tar.gz data.tar.gz && mv package.click "$out")
 # Check the actual finished archive, not just dpkg's permissive extractor.
 python3 -B test_click.py "$out"

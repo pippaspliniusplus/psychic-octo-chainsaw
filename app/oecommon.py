@@ -10,6 +10,7 @@ import fit
 import health
 import wellness
 import bloodpressure
+import fitarchive
 
 DATA = Path.home()/'.local/share/openexpress.private'
 LIMIT = 16*1024**2
@@ -68,9 +69,11 @@ def fit_sync_device(device):
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
-def validate(data):
+ACTIVITY_TYPES=frozenset((4,20,33))
+
+def validate(data,report=None):
     # Require activity evidence even when a file_id is missing.
-    report=fit.inspect(data)
+    report=report or fit.inspect(data)
     if not report.whole:
         raise ValueError('damaged')
     if report.file_type==14:
@@ -80,16 +83,39 @@ def validate(data):
         return 'snapshot'
     if wellness.is_wellness(report,data):
         return 'wellness'
-    if report.file_type not in (4,None):
+    other=fitarchive.kind(report)
+    if other:return other
+    if report.file_type not in ACTIVITY_TYPES|{None}:
         raise ValueError({5:'workout',6:'course'}.get(report.file_type,'unsupported'))
     if not any(n in report.messages for n in (18,34)) or (
             report.file_type is None and any(n in report.messages for n in (26,31))):
         raise ValueError('unsupported')
+    # A summary/multisport container is not automatically a workout.
+    # Require a dated session with an actual recorded duration and sport.
+    if report.file_type in (20,33):
+        if any(n in report.messages for n in (26,31)) or not any(
+            isinstance(v.get(2),int) and v[2]>0 and
+            isinstance(v.get(8),int) and v[8]>0 and
+            isinstance(v.get(5),int) and v[5]!=health.SNAPSHOT_SPORT
+            for _,v in fit.iter_messages(data,wanted=(18,))):
+            raise ValueError('unsupported')
     return 'activity'
+
+def fit_metadata(data,report=None):
+    """Safe diagnostic structure: no coordinates, timestamps or measurements."""
+    report=report or fit.inspect(data)
+    ids=sorted(report.messages)
+    return dict(fit_type=report.file_type,fit_bytes=report.size,
+                fit_messages=ids[:32],fit_message_count=len(ids),
+                fit_integrity=('valid' if report.whole else
+                    report.not_whole.problem.name.lower() if report.not_whole else 'decode-error'))
+
+def import_folders(inbox):
+    return (inbox,inbox/'BloodPressure',inbox/'FitArchive')
 
 def import_target(inbox,checksum,kind):
     """Route BP files to the private measurement inbox, not Activities."""
-    folder=inbox/'BloodPressure' if kind=='bpm' else inbox
+    folder=inbox/('BloodPressure' if kind=='bpm' else 'FitArchive') if kind in ('bpm','metrics','auxiliary') else inbox
     if inbox.is_symlink() or folder.is_symlink():
         raise ValueError('unsupported')
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)

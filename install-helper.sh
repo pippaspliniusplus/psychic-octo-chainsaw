@@ -26,7 +26,7 @@ if systemctl --user is-active --quiet openexpress-report.service; then
 fi
 base="$HOME/.local/lib/openexpress-mtp"
 mkdir -p "$base/helper" "$base/app" "$HOME/.config/systemd/user"
-cp helper/direct.py helper/mass.py helper/watch.py helper/gpx_usb.py helper/gpx_ble.py helper/bluez.py helper/gfdi.py helper/ble.py helper/dependencies.py helper/reports.py "$base/helper/"
+cp helper/direct.py helper/mass.py helper/watch.py helper/gpx_usb.py helper/gpx_ble.py helper/bluez.py helper/gfdi.py helper/exploresync.py helper/ble.py helper/dependencies.py helper/reports.py "$base/helper/"
 cp app/*.py "$base/app/"
 cat >"$HOME/.config/systemd/user/openexpress-mtp.service" <<'UNIT'
 [Unit]

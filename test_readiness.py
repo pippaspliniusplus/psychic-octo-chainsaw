@@ -61,8 +61,7 @@ class ReadinessTests(unittest.TestCase):
              readiness(a,None,3),readiness(None,90,extra=[(20,0x86,u32(a))])]
         for m in bad:
             with self.subTest(message=m):
-                with self.assertRaisesRegex(ValueError,'unsupported'):
-                    oecommon.validate(dated_fit(44,a,m))
+                self.assertEqual(oecommon.validate(dated_fit(44,a,m)),'metrics')
         # Neither training status, sleep, recovery, load nor readiness's
         # auxiliary fields are used to reconstruct a missing readiness score.
         f=decoded(a,*bad,load_history(a,7,500),load(a,300,200),recovery(a,0),

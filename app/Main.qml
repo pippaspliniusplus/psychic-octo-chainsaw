@@ -26,6 +26,13 @@ MainView {
     property bool gpxBleRequesting: false
     property bool pdfRequesting: false
     property var pdfFeedback: ({})
+    property var diagnosticExpanded: ({})
+    property bool diagnosticRequesting: false
+    property var diagnosticFeedback: ({})
+    property var archiveSelected: null
+    property var archiveResult: ({})
+    property bool archiveRaw: false
+    property int archiveRequest: 0
     property string manualDay: ""
     property var manualData: ({})
     property var manualDraft: null
@@ -95,12 +102,21 @@ MainView {
             "mass-mount-required":t("Garmin storage must be mounted","Garmin-Speicher muss eingehängt werden"),
             "mass-mount-failed":t("Read-only mount failed; use mount-garmin.sh","Schreibgeschütztes Einhängen fehlgeschlagen; mount-garmin.sh verwenden"),
             "mass-unreadable":t("Mounted Garmin storage is not readable","Garmin-Speicher nicht lesbar"),
+            "scan-limit":t("Safety limit reached while scanning Garmin folders; no files changed","Sicherheitslimit beim Durchsuchen der Garmin-Ordner erreicht; keine Dateien geändert"),
             "mtp-no-device":t("MTP device not accessible","MTP-Gerät nicht erreichbar"),
             "mtp-open-failed":t("MTP connection unavailable or busy","MTP-Verbindung nicht verfügbar oder belegt"),
             "mtp-storage-failed":t("MTP storage listing failed","MTP-Speicherverzeichnis nicht lesbar"),
             "missing-mtp":t("MTP library missing · rerun helper setup","MTP-Bibliothek fehlt · Dienstinstallation erneut ausführen"),
             "direct-64bit":t("Direct MTP requires a 64-bit OS; use GVfs","Direktes MTP benötigt 64-Bit-OS; GVfs verwenden"),
-            storage:t("Phone storage low","Zu wenig Speicherplatz"),error:t("Check MTP mode, cable and USB access","MTP-Modus, Kabel und USB-Zugriff prüfen"),
+            queued:t("USB scan queued","USB-Prüfung vorgemerkt"),running:t("USB scan running","USB-Prüfung läuft"),
+            "request-expired":t("Scan request expired; reconnect and retry","Prüfauftrag abgelaufen; erneut verbinden und starten"),
+            "device-changed":t("USB device changed; reconnect and retry","USB-Gerät gewechselt; erneut verbinden und starten"),
+            "worker-exit":t("USB import process stopped unexpectedly","USB-Importprozess unerwartet beendet"),
+            "no-result":t("USB import ended without a new result","USB-Import ohne neues Ergebnis beendet"),
+            interrupted:t("USB scan interrupted; retry","USB-Prüfung unterbrochen; erneut starten"),
+            "helper-offline":t("USB helper offline","USB-Dienst offline"),
+            "helper-outdated":t("USB helper not updated; install full ZIP","USB-Dienst nicht aktualisiert; vollständige ZIP installieren"),
+            storage:t("Phone storage low","Zu wenig Speicherplatz"),error:t("Check USB mode, cable and storage access","USB-Modus, Kabel und Speicherzugriff prüfen"),
             damaged:t("Damaged or incomplete","Beschädigt oder unvollständig"),size:t("Invalid size","Ungültige Größe"),
             transfer:t("Incomplete transfer","Übertragung unvollständig"),unreadable:t("Unreadable","Nicht lesbar"),
             "file-not-found":t("File no longer available","Datei nicht mehr verfügbar"),
@@ -202,6 +218,11 @@ MainView {
             "missing-dependency":t("Python D-Bus / GLib missing","Python D-Bus / GLib fehlt"),
             "bluetooth-off":t("Bluetooth switched off","Bluetooth ausgeschaltet"),
             "no-watch":t("No paired Garmin watch found","Keine gekoppelte Garmin-Uhr gefunden"),
+             "explore-not-supported":t("ExploreSync protocol version not supported","ExploreSync-Protokollversion nicht unterstützt"),
+            "explore-rejected":t("Watch declined ExploreSync","Uhr hat ExploreSync abgelehnt"),
+            "explore-no-response":t("No ExploreSync response","Keine ExploreSync-Antwort"),
+            "explore-limit":t("ExploreSync safety limit reached","ExploreSync-Sicherheitsgrenze erreicht"),
+            "no-activity-exposed":t("No recorded activities exposed in legacy catalogs","Keine aufgezeichneten Aktivitäten in Legacy-Katalogen gemeldet"),
             "no-files":t("No compatible FIT files returned","Keine kompatiblen FIT-Dateien empfangen"),
             "no-files-imported":t("No files could be imported","Keine Dateien konnten importiert werden"),
             "link-timeout":t("Bluetooth link timed out","Bluetooth-Verbindung abgelaufen"),
@@ -213,6 +234,7 @@ MainView {
             "reading":t("Reading FIT directory…","FIT-Verzeichnis wird gelesen…"),
             "importing":t("Downloading activities and health files…","Aktivitäten und Gesundheitsdaten werden geladen…"),
             "done":t("Bluetooth sync complete","Bluetooth-Sync beendet"),
+            "health-only":t("Health sync complete · no recorded activities","Gesundheitsdaten synchronisiert · keine aufgezeichneten Aktivitäten"),
             "authentication":t("Additional Garmin authentication required","Weitere Garmin-Authentifizierung nötig"),
             "unsupported-protocol":t("This watch protocol is not supported yet","Dieses Uhr-Protokoll wird noch nicht unterstützt"),
             "busy-watch":t("Watch already in use by another client","Uhr wird von einem anderen Client verwendet"),
@@ -540,6 +562,26 @@ MainView {
             poll()
         })
     }
+    function exportDiagnostics() {
+        if(diagnosticRequesting)return
+        diagnosticRequesting=true
+        diagnosticFeedback={}
+        py.call("mobile.request_diagnostics",[],function(result) {
+            diagnosticRequesting=false
+            diagnosticFeedback=result&&result.ok?result:{code:"error",error:result?result.error:"generate"}
+            poll()
+        })
+    }
+    function openArchive(row) {
+        archiveSelected=row
+        archiveRaw=false
+        archiveResult={loading:true}
+        var token=++archiveRequest
+        py.call("mobile.archive_detail",[row.id],function(result) {
+            if(page===10 && archiveRequest===token) archiveResult=result||{error:true}
+        })
+        feed.positionViewAtBeginning()
+    }
     function manualLabel(kind) {
         return kind==="scale"?t("Weight","Gewicht"):kind==="bpm"?t("Blood pressure","Blutdruck"):t("Pulse","Puls")
     }
@@ -702,6 +744,48 @@ MainView {
         }
         function section(title) { add(title,"","","","section") }
         function deviceHeading(title) {scope=title; add(title,"","","","group")}
+        function diagnosticControls() {
+            var service=info.diagnostics_export||{}, p=diagnosticFeedback.code?diagnosticFeedback:service
+            var working=diagnosticRequesting || service.code==="queued" || service.code==="running" || p.code==="queued" || p.code==="running"
+            if(working) add(t("Exporting diagnostics…","Diagnose wird exportiert…"))
+            else add(t("Export sync diagnostics","Sync-Diagnose exportieren"),t("Local JSON · file types, counts and field layouts · no FIT values or filenames","Lokale JSON-Datei · Typen, Anzahlen und Felddefinitionen · keine FIT-Werte oder Dateinamen"),"diagnostics_export")
+            if(p.code==="done" && p.file) add(t("Diagnostics saved","Diagnose gespeichert"),"~/Downloads/"+p.file)
+            else if(p.code==="error") add(t("Diagnostics export failed","Diagnoseexport fehlgeschlagen"),p.error==="offline"?t("Install the full ZIP to update the report helper.","Vollständige ZIP installieren, um den Berichtsdienst zu aktualisieren."):t("Check Downloads access or retry.","Zugriff auf Downloads prüfen oder erneut versuchen."))
+        }
+        function detailCard(title,summaryText,lines,key) {
+            var expanded=!!diagnosticExpanded[key]
+            add(title,summaryText+(expanded&&lines.length?"\n"+lines.join("\n"):""),lines.length?"diagnostic_expand":"",key,"",key)
+        }
+        function findings(result,key) {
+            var rows=result.issues||[], archived=result.archived_candidates||[]
+            var groups=result.issue_groups||[], lines=[]
+            var labels={ignored:t("Expected exclusions","Erwartete Ausschlüsse"),unrecognized:t("Unrecognized valid FITs","Gültige, nicht zugeordnete FITs"),failed:t("Failed or unreadable","Fehlerhaft oder unlesbar"),archived:t("Archived supplemental FITs","Archivierte zusätzliche FITs")}
+            var categoryLabels={"sport-profile":t("Sport profiles","Sportprofile"),"device-log":t("Device data","Gerätedaten"),"device-info":t("Device information","Geräteinformationen"),"metrics":t("Unmapped metrics","Nicht zugeordnete Metriken"),"records":t("Personal records","Persönliche Rekorde"),"totals":t("Totals","Summen"),"course":t("Navigation courses","Navigationsstrecken"),"workout-plan":t("Workout plans","Trainingspläne"),"lha-backup":t("LHA backup","LHA-Sicherung"),"ptd-backup":t("PTD backup","PTD-Sicherung")}
+            var sums={}
+            if(groups.length) for(var j=0;j<groups.length;j++){
+                var g=groups[j], disposition=g.disposition
+                sums[disposition]=(sums[disposition]||0)+g.count
+                lines.push((labels[disposition]||disposition)+" · "+(categoryLabels[g.category]||message(g.category))+(present(g.fit_type)?" · FIT "+g.fit_type:"")+" × "+g.count)
+            }
+            else if(rows.length){
+                // Old 0.38 summaries did not distinguish ignored from failed.
+                lines.push(rows.length+" "+t("older diagnostic entries (not categorized)","ältere Diagnoseeinträge (nicht kategorisiert)"))
+            }
+            var head=Object.keys(sums).map(function(k){return (labels[k]||k)+": "+sums[k]}).join(" · ")
+            if(lines.length) detailCard(t("File findings","Dateibefunde"),head||t("Older import report","Älterer Importbericht"),lines,key+"-groups")
+            if(archived.length){
+                var archiveLines=archived.slice(0,40).map(function(x){return x.file+" · "+fitDiagnostic(x)})
+                detailCard(t("Supplemental FIT details","Zusätzliche FIT-Details"),archived.length+" "+t("archived references · tap for details","archivierte Referenzen · Details öffnen"),archiveLines,key+"-archived")
+            }
+            if(rows.length){
+                // Expand at most 40 examples in the phone UI. The JSON
+                // report retains a much larger bounded set of structures.
+                var ordered=rows.slice().sort(function(a,b){return (a.disposition==="ignored"?1:0)-(b.disposition==="ignored"?1:0)})
+                var detailLines=ordered.slice(0,40).map(function(x){return x.file+" · "+message(x.category||x.code)+(x.folder?" · "+x.folder:"")+"\n"+fitDiagnostic(x)})
+                var omit=Math.max(0,rows.length-40)+(result.issues_omitted||0)
+                detailCard(t("File detail examples","Dateidetail-Beispiele"),rows.length+" "+t("entries","Einträge")+(omit?" · "+omit+" "+t("not shown; export report for structures","nicht angezeigt; Strukturen per Export"):""),detailLines,key+"-files")
+            }
+        }
         function pdfControls(mode,anchor) {
             var service=info.report_export||{}, p=pdfFeedback.code?pdfFeedback:service
             var working=pdfRequesting || service.code==="queued" || service.code==="running" || p.code==="queued" || p.code==="running"
@@ -870,9 +954,38 @@ MainView {
             if(available)
                 add(t("Calorie breakdown","Kalorienaufteilung"),t("Total = active + resting. Calculations use matching records only; chart coverage may differ. No metabolic-rate estimates.","Gesamt = aktiv + Ruhe. Berechnungen nutzen nur passende Aufzeichnungen; die Datenabdeckung kann je Diagramm abweichen. Keine Schätzung aus dem Grundumsatz."))
         }
-        function activity(row) { add(sport(row)+"   /   "+(row.stamp?row.title:t("Unknown date","Unbekanntes Datum")),summary(row),"open",row) }
+        function activity(row) { add(sport(row)+"   /   "+(row.stamp?row.title:t("Unknown date","Unbekanntes Datum")),summary(row)+(row.derived_summary?" · "+t("ExploreSync summary (derived)","ExploreSync-Zusammenfassung (abgeleitet)"):row.file_type===20?" · "+t("Activity summary FIT","Aktivitätszusammenfassungs-FIT"):""),"open",row) }
+        function fitDiagnostic(row) {
+            var bits=[]
+            if(present(row.catalog_type)) bits.push(t("Catalog type ","Katalogtyp ")+row.catalog_type)
+            if(present(row.fit_bytes)) {
+                bits.push(t("FIT type ","FIT-Typ ")+(present(row.fit_type)?row.fit_type:"?"))
+                bits.push(row.fit_bytes+" B")
+                bits.push(row.fit_integrity==="valid"?t("Valid FIT structure","Gültige FIT-Struktur"):row.fit_integrity)
+                if((row.fit_messages||[]).length)
+                    bits.push(t("Message IDs: ","Nachrichten-IDs: ")+row.fit_messages.join(", ")+(row.fit_message_count>row.fit_messages.length?"…":""))
+            }
+            return bits.join(" · ")
+        }
         function issues(rows) {
-            for(var k=0;k<rows.length;k++) add(message(rows[k].code),rows[k].file)
+            for(var k=0;k<rows.length;k++) {
+                var r=rows[k], detail=fitDiagnostic(r), body=r.file
+                if(r.folder) body+="\n"+r.folder
+                if(r.session) body+=" · "+r.session
+                if(detail) body+="\n"+detail
+                if(r.code==="unsupported"&&r.fit_integrity==="valid")
+                    body+="\n"+t("Valid FIT, but no supported recording or health payload was recognized.","Gültige FIT-Datei, aber keine unterstützte Aufzeichnung oder Gesundheitsdaten erkannt.")
+                add(message(r.code),body)
+            }
+        }
+        function candidateDetails(rows,key) {
+            if(!rows.length)return
+            var lines=[]
+            for(var k=0;k<rows.length;k++) {
+                var c=rows[k]
+                lines.push(c.file+" · "+(c.kind==="snapshot"?t("Health Snapshot","Health Snapshot"):c.kind==="activity"?t("Activity","Aktivität"):c.kind)+" · "+(c.known?t("known","bekannt"):t("new","neu"))+"\n"+fitDiagnostic(c))
+            }
+            detailCard(t("Activity candidate details","Details möglicher Aktivitäten"),rows.length+" "+t("examples · tap for details","Beispiele · Details öffnen"),lines,key)
         }
         function metric(name,key,unit,convert) {
             var v=a[key]
@@ -931,18 +1044,29 @@ MainView {
                 else if(exported.code==="exported") add(t("Exported to Downloads","In Downloads exportiert"),exported.file)
                 else if(exported.code==="export-error") add(t("Export failed","Export fehlgeschlagen"))
             }
-            add(t("Export FIT for Garmin Connect","FIT für Garmin Connect exportieren"),t("Copies private activity data to Downloads for manual upload.","Kopiert private Aktivitätsdaten für den manuellen Upload nach Downloads."),"export_fit",selected.id)
+            if(selected.derived_summary) add(t("ExploreSync summary (derived)","ExploreSync-Zusammenfassung (abgeleitet)"),t("First recorded point time and reported totals; no original FIT, route or sensor series.","Zeit des ersten aufgezeichneten Punktes und gemeldete Summen; keine Original-FIT-Datei, Route oder Sensor-Zeitreihe."))
+            add(selected.derived_summary?t("Export derived summary FIT","Abgeleitete FIT-Zusammenfassung exportieren"):t("Export FIT for Garmin Connect","FIT für Garmin Connect exportieren"),selected.derived_summary?t("Copies a locally generated summary to Downloads; Garmin Connect acceptance is not verified.","Kopiert eine lokal erzeugte Zusammenfassung nach Downloads; Garmin-Connect-Kompatibilität nicht geprüft."):t("Copies private activity data to Downloads for manual upload.","Kopiert private Aktivitätsdaten für den manuellen Upload nach Downloads."),"export_fit",selected.id)
             add(t("Open Garmin Connect","Garmin Connect öffnen"),t("Upload the exported FIT in the browser.","Exportierte FIT-Datei im Browser hochladen."),"garmin_web")
         } else if(page===1) {
             add(t("Statistics","Statistik"),t("Weekly, monthly and yearly trends","Wochen-, Monats- und Jahresverlauf"),"statistics",currentDay)
             add(t("Filter","Filter")+"   ·   "+(filterName||t("All","Alle")),"","filter")
             add(busy?t("Scanning…","Lese…"):t("Scan inbox","Eingang durchsuchen"),"","scan")
+            if(d.summaries_merged) add(t("Matching summary files merged","Passende Zusammenfassungen zusammengeführt"),d.summaries_merged+" "+t("summary entries represented by full recordings; originals retained","Zusammenfassungen durch vollständige Aufzeichnungen dargestellt; Originale behalten"))
             var n=0
             for(i=0;i<d.rows.length;i++) if(!filterName || sport(d.rows[i])===filterName) { activity(d.rows[i]); n++ }
-            if(!n) add(t("No matching activities","Keine passenden Aktivitäten"))
+            if(!n) {
+                if(d.rows.length) add(t("No matching activities","Keine passenden Aktivitäten"),"","all")
+                else {
+                    var br=info.ble_last||{}
+                    var ur=info.last||{}
+                    var onlyHealth=br.health_only||(!br.error&&br.catalog_read&&present(br.activities_known)&&!(br.activities_added||br.activities_known)&&(br.snapshots_added||br.snapshots_known||br.wellness_added||br.wellness_known))
+                    add(t("No recorded activities imported","Keine aufgezeichneten Aktivitäten importiert"),(onlyHealth||ur.recovery_scan)?t("No ordinary recordings were recognized. In Devices, use USB Verify all files and Verify all Bluetooth files. Watch history may retain summaries without transferable FIT recordings.","Keine gewöhnlichen Aufzeichnungen erkannt. Unter Geräte alle USB- und Bluetooth-Dateien prüfen. Der Uhrenverlauf kann Zusammenfassungen ohne übertragbare FIT-Aufzeichnungen enthalten."):t("Save a recorded activity on the watch, then sync or import its FIT file.","Eine aufgezeichnete Aktivität auf der Uhr speichern, dann synchronisieren oder ihre FIT-Datei importieren."),"devices")
+                }
+            }
             if(d.issues.length) { section(t("SKIPPED FILES","ÜBERSPRUNGENE DATEIEN")); issues(d.issues) }
         } else if(page===4) {
             var snapshots=d.snapshots||[]
+            if(!selected && d.archive_count) add(t("Additional FIT data","Zusätzliche FIT-Daten"),d.archive_count+" "+t("local files · metrics, totals, records and backups","lokale Dateien · Metriken, Summen, Rekorde und Sicherungen"),"fit_archive")
             if(selected) {
                 add(fromCalendar?t("Back to calendar","Zurück zum Kalender"):t("Back to snapshots","Zurück zu Snapshots"),"",fromCalendar?"calendar":"snapshots")
                 add("Health Snapshot",fitDate(selected.stamp)+(present(selected.seconds)?"   ·   "+clock(selected.seconds):""),"","","hero")
@@ -1275,14 +1399,110 @@ MainView {
                         add(dateText(listedDays[i].day),listedDays[i].count+" "+t("entries","Einträge"),"manual_open",listedDays[i].day)
                 }
             }
+        } else if(page===10) {
+            add(t("Back to devices","Zurück zu Geräten"),"","devices")
+            if(archiveSelected) {
+                add(t("All supplementary FIT files","Alle zusätzlichen FIT-Dateien"),"","fit_archive")
+                var ar=archiveResult||{}
+                if(ar.loading) add(t("Reading…","Lese…"))
+                else if(ar.error) add(t("FIT file unavailable","FIT-Datei nicht verfügbar"))
+                else {
+                    add(t("FIT type ","FIT-Typ ")+ar.file_type+" · "+ar.category,ar.bytes+" B · "+(ar.created?fitDate(ar.created):t("No creation date","Kein Erstellungsdatum")))
+                    if((ar.totals||[]).length){
+                        section(t("DEVICE TOTALS","GERÄTESUMMEN"))
+                        for(i=0;i<ar.totals.length;i++){
+                            var v=ar.totals[i], bits=[]
+                            if(present(v.seconds))bits.push(t("Timer ","Timer ")+clock(v.seconds))
+                            if(present(v.elapsed_seconds))bits.push(t("Elapsed ","Vergangen ")+clock(v.elapsed_seconds))
+                            if(present(v.active_seconds))bits.push(t("Active ","Aktiv ")+clock(v.active_seconds))
+                            if(present(v.sport_index))bits.push(t("Sport index ","Sport-Index ")+v.sport_index)
+                            if(present(v.metres))bits.push(distance(v.metres))
+                            if(present(v.calories))bits.push(v.calories+" kcal")
+                            if(present(v.sessions))bits.push(v.sessions+" "+t("sessions","Einheiten"))
+                            add(t("Sport code ","Sport-Code ")+(present(v.sport)?v.sport:"?"),bits.join(" · "))
+                        }
+                        add(t("Cumulative device totals","Kumulative Gerätesummen"),t("These records are not added to daily activity or calorie totals.","Diese Werte werden nicht zu Tagesaktivitäten oder Kaloriensummen addiert."))
+                    }
+                    if((ar.records||[]).length){
+                        section(t("PERSONAL RECORDS","PERSÖNLICHE REKORDE"))
+                        for(i=0;i<ar.records.length;i++){
+                            var rec=ar.records[i]
+                            add(t("Sport / metric code ","Sport- / Metrik-Code ")+rec.sport+" / "+rec.metric_code,t("Stored value (unscaled): ","Gespeicherter Wert (unskaliert): ")+(present(rec.record_raw)?rec.record_raw:"?")+(present(rec.distance_raw)?" · "+t("distance field ","Distanzfeld ")+rec.distance_raw:""))
+                        }
+                    }
+                    if((ar.community_metrics||[]).length){
+                        section(t("COMMUNITY-DOCUMENTED METRICS","COMMUNITY-DOKUMENTIERTE METRIKEN"))
+                        add(t("Stored supplemental estimates","Gespeicherte Zusatzschätzungen"),t("Community FIT profile; not a new measurement. Backup data stay separate from the health timeline. Raw altitude units and HRV array dates are unconfirmed.","Community-FIT-Profil; keine neue Messung. Sicherungsdaten bleiben vom Gesundheitsverlauf getrennt. Rohe Höheneinheiten und HRV-Array-Daten sind unbestätigt."))
+                        for(i=0;i<ar.community_metrics.length;i++){
+                            var cm=ar.community_metrics[i], parts=[]
+                            if(cm.timestamp)parts.push(fitDate(cm.timestamp))
+                            if(cm.sleep_start && cm.sleep_end)parts.push(fitDate(cm.sleep_start)+" – "+fitDate(cm.sleep_end))
+                            for(var ci=0;ci<cm.values.length;ci++){
+                                var cv=cm.values[ci]
+                                var val=Array.isArray(cv.value)?cv.value.map(function(x){return x===null?"–":String(x)}).join(", "):cv.unit==="s"?clock(cv.value):String(cv.value)
+                                parts.push(cv.label+": "+val+(cv.unit==="s"?"":" "+cv.unit))
+                            }
+                            if(cm.array_dates_unknown)parts.push(t("Stored array order; dates unknown","Gespeicherte Array-Reihenfolge; Daten unbekannt"))
+                            add(cm.name,parts.join("\n"))
+                        }
+                        if(ar.community_metrics_truncated)add(t("Additional records retained in original FIT","Weitere Datensätze im Original-FIT gespeichert"))
+                    }
+                    var profiles=ar.metric_profiles||[]
+                    if(profiles.length){
+                        section(t("METRIC STRUCTURE","METRIKSTRUKTUR"))
+                        add(t("FIT field definitions","FIT-Felddefinitionen"),t("Unmapped fields have no verified names or units. Values remain in the private archive, not in health graphs.","Nicht zugeordnete Felder haben keine bestätigten Namen oder Einheiten. Werte bleiben im privaten Archiv, nicht in Gesundheitsdiagrammen."))
+                        for(i=0;i<profiles.length;i++){
+                            var profile=profiles[i]
+                            add(t("Message ","Nachricht ")+profile.message,profile.count+" × · "+(profile.observed_layout?t("Matches Instinct 2S diagnostic layout","Entspricht Instinct 2S-Diagnosestruktur"):t("Unmapped layout","Nicht zugeordnete Struktur"))+"\n"+profile.fields.map(function(f){return "#"+f.number+" · "+f.base_type+" · "+f.size+" B"+(f.timestamp?" · FIT "+t("timestamp","Zeitstempel"):"")}).join(" | "))
+                        }
+                    }
+                    if((ar.timestamp_ranges||[]).length){
+                        for(i=0;i<ar.timestamp_ranges.length;i++){
+                            var ts=ar.timestamp_ranges[i]
+                            add(t("FIT timestamp range · message ","FIT-Zeitstempelbereich · Nachricht ")+ts.message,ts.count+" · "+fitDate(ts.first)+" – "+fitDate(ts.last))
+                        }
+                    }
+                    if(archiveRaw && (ar.field_stats||[]).length) detailCard(t("Decoded field coverage","Dekodierte Feldabdeckung"),t("Valid / invalid elements (not health values)","Gültige / ungültige Elemente (keine Gesundheitswerte)"),ar.field_stats.map(function(f){return f.message+" #"+f.field+" · "+f.records+" × · "+f.valid+" / "+f.invalid}),"fit-field-coverage")
+                    add(t("Message definitions","Nachrichtendefinitionen"),(ar.messages||[]).map(function(m){return m.id+" × "+m.count}).join(" · "))
+                    add(archiveRaw?t("Hide unscaled FIT fields","Unskalierte FIT-Felder ausblenden"):t("Show unscaled FIT fields","Unskalierte FIT-Felder anzeigen"),t("Private local inspection only. Unknown fields have no verified units or interpretation.","Nur lokale private Prüfung. Unbekannte Felder haben keine verifizierten Einheiten oder Bedeutung."),"fit_raw")
+                    if(archiveRaw) for(i=0;i<(ar.raw||[]).length;i++) {
+                        var rec=ar.raw[i]
+                        add(t("Message ","Nachricht ")+rec.message,(rec.fit_timestamp?fitDate(rec.fit_timestamp)+" · ":"")+rec.fields.map(function(f){return "#"+f[0]+": "+JSON.stringify(f[1])}).join(" · "))
+                    }
+                    if(archiveRaw && ar.raw_truncated)add(t("Preview limited","Vorschau begrenzt"),t("The complete original FIT is retained locally.","Die vollständige FIT-Originaldatei bleibt lokal gespeichert."))
+                }
+            } else {
+                add(t("Private FIT archive","Privates FIT-Archiv"),(d.archive_count||0)+" "+t("supplemental files · not counted as workouts","zusätzliche Dateien · nicht als Aktivitäten gezählt"),"","","hero")
+                for(i=0;i<(d.archive||[]).length;i++){
+                    var row=d.archive[i]
+                    add("FIT "+row.file_type+" · "+row.category,(row.created?fitDate(row.created)+" · ":"")+row.bytes+" B · "+t("Messages: ","Nachrichten: ")+row.messages.map(function(m){return m.id}).join(", "),"fit_archive_open",row)
+                }
+                if((d.archive_count||0)>(d.archive||[]).length)add(t("List limited to 300 files","Liste auf 300 Dateien begrenzt"))
+            }
         } else if(page===2) {
+            diagnosticControls()
+            if(d.archive_count) add(t("Additional FIT data","Zusätzliche FIT-Daten"),d.archive_count+" "+t("local archived files","lokal archivierte Dateien"),"fit_archive")
             var gp=info.gpx||{}, gpBusy=gpxRequesting || gp.code==="queued" || gp.code==="running"
             var gb=info.gpx_ble||{}, gbActive=gpxBleRequesting || gb.code==="queued" || gb.code==="running"
             var b=bluetooth, active=gbActive || !!b.pending || ["connecting","reading","importing","gpx-running"].indexOf(b.code)>=0
             var usbGroup=deviceGroup(l.model,l.group)
+            var ua=info.usb_attempt||{}
             function usbRows(group) {
             var match=!!l.id && usbGroup===group
             if(group==="watch" || match) add(match?(l.model||"Garmin USB"):"Garmin USB",message(match||!l.id?l.code:"waiting")+(match&&l.backend?"   ·   "+l.backend:""),"","","hero","usb-status-"+group)
+            if(group==="watch" || match) {
+                if(l.code!=="offline") add(t("USB helper version","USB-Dienstversion"),l.helper_build||t("Not reported · install the complete ZIP","Nicht gemeldet · vollständige ZIP installieren"))
+            }
+            if(ua.requested && (ua.group||"watch")===group) {
+                var scanMode=ua.mode==="verify"?t("Verify all files","Alle Dateien prüfen"):ua.mode==="auto"?t("Automatic sync","Automatisch synchronisieren"):t("Sync now","Jetzt synchronisieren")
+                var attemptText=scanMode+" · "+new Date(ua.requested*1000).toLocaleString()
+                var attemptState=message(ua.error||ua.code)
+                if(ua.started) attemptText+=" · "+t("Started ","Gestartet ")+new Date(ua.started*1000).toLocaleTimeString()
+                if(ua.finished) attemptText+=" · "+t("Ended ","Beendet ")+new Date(ua.finished*1000).toLocaleTimeString()
+                add(t("Latest USB attempt","Letzter USB-Versuch")+" · "+attemptState,attemptText)
+                if(ua.code==="failed") add(t("Last completed import unchanged","Letzter abgeschlossener Import unverändert"),(ua.phase?t("Phase: ","Phase: ")+ua.phase+" · ":"")+(ua.error_class?ua.error_class+" · ":"")+(present(ua.exit_code)?t("Exit code: ","Exit-Code: ")+ua.exit_code:""))
+                if(ua.code==="queued") add(t("Waiting for USB scan","Warte auf USB-Prüfung"),t("Keep the selected watch connected","Die gewählte Uhr angeschlossen lassen"))
+            }
             if(match) {
                 add("USB "+l.bus+" / "+l.addr+"   ·   "+l.id.slice(0,6),(l.firmware?"Firmware "+l.firmware:"")+(present(l.space)?"   ·   "+l.space+" GiB "+t("free","frei"):""))
                 if(l.transport==="mass") add(t("USB Mass Storage","USB-Massenspeicher"),t("Read-only FIT import; MTP is not needed","FIT-Import ohne Schreibzugriff; MTP nicht nötig"))
@@ -1291,9 +1511,12 @@ MainView {
                     var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
                     add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
                 }
+                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.43.0") {
+                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.43.0 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.43.0-ZIP ausführen, nicht nur Click installieren."))
+                }
                 else if(!gpBusy && !info.usb_pending) {
                     add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
-                    add(t("Verify all files","Alle Dateien prüfen"),t("Read every file again","Alle Dateien erneut lesen"),"verify",l.id)
+                    add(t("Verify all files","Alle Dateien prüfen"),t("Read files again and search all Garmin subfolders","Dateien erneut lesen und alle Garmin-Unterordner durchsuchen"),"verify",l.id)
                 }
                 if(l.stable && !l.trusted) add(t("Trust this device","Diesem Gerät vertrauen"),t("Sync automatically on connection","Beim Anschließen automatisch synchronisieren"),"trust",l.id)
                 if(!l.stable) add(t("Manual sync only","Nur manueller Sync"),t("No stable serial number","Keine stabile Seriennummer"))
@@ -1303,10 +1526,22 @@ MainView {
             for(var j=0;j<trusted.length;j++) add(trusted[j].label,t("Remove trust","Vertrauen entfernen"),"forget",trusted[j].id)
             var r=info.last||{}
             if(r.finished && (r.group||"watch")===group) {
-                section(t("LAST IMPORT","LETZTER IMPORT"))
-                add(new Date(r.finished*1000).toLocaleString(),r.added+t(" new · "," neu · ")+r.skipped+t(" known · "," bekannt · ")+r.failed+t(" skipped"," übersprungen"))
-                if(present(r.wellness_added)) add(t("Imported content","Importierte Inhalte"),(r.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(r.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(r.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+(r.bpm_added?" · "+r.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
-                issues(r.issues||[])
+                section(t("LAST COMPLETED IMPORT","LETZTER ABGESCHLOSSENER IMPORT"))
+                add(new Date(r.finished*1000).toLocaleString(),r.added+t(" new · "," neu · ")+r.skipped+t(" known · "," bekannt · ")+r.failed+t(" failed"," fehlerhaft")+(r.ignored?" · "+r.ignored+t(" excluded"," ausgeschlossen"):"")+(r.unrecognized?" · "+r.unrecognized+t(" unrecognized"," nicht zugeordnet"):""))
+                if(present(r.wellness_added)) add(t("Imported content","Importierte Inhalte"),(r.activities_added||0)+" "+t("new activities","neue Aktivitäten")+(present(r.activities_known)?" · "+r.activities_known+" "+t("known activities","bekannte Aktivitäten"):"")+" · "+(r.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+(present(r.snapshots_known)?" · "+r.snapshots_known+" "+t("known snapshots","bekannte Snapshots"):"")+" · "+(r.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+(present(r.wellness_known)?" · "+r.wellness_known+" "+t("known health files","bekannte Gesundheitsdateien"):"")+(r.bpm_added?" · "+r.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
+                if(present(r.catalog_folder_count)) {
+                    var usbLines=(r.file_catalog||[]).map(function(c){
+                        return c.folder+" · "+c.total+" FIT · "+((c.activity_added||0)+(c.activity_known||0))+" "+t("activities","Aktivitäten")+" · "+((c.snapshot_added||0)+(c.snapshot_known||0))+" "+t("snapshots","Snapshots")+" · "+(c.failed||0)+" "+t("failed","fehlerhaft")+(c.ignored?" · "+c.ignored+" "+t("excluded","ausgeschlossen"):"")+(c.unrecognized?" · "+c.unrecognized+" "+t("unrecognized","nicht zugeordnet"):"")
+                    })
+                    var usbTitle=r.recovery_scan?t("Full USB recovery scan","Vollständiger USB-Wiederherstellungsscan"):t("USB file catalog","USB-Dateikatalog")
+                    detailCard(usbTitle,r.catalog_folder_count+" "+t("folders containing FIT files · tap for details","Ordner mit FIT-Dateien · Details öffnen"),usbLines,"usb-catalog-"+group)
+                    if(group==="watch" && !(r.activities_added||r.activities_known))
+                        add(t("No activity recognized over USB","Keine Aktivität per USB erkannt"),t("No ordinary activity was recognized in the scanned FIT files. The watch history may retain summaries even if the original FIT is no longer available.","Keine gewöhnliche Aktivität in den gelesenen FIT-Dateien erkannt. Der Uhrenverlauf kann Zusammenfassungen speichern, auch wenn die ursprüngliche FIT-Datei nicht mehr verfügbar ist."))
+                    candidateDetails(r.activity_candidates||[],"usb-candidates-"+group)
+                }
+                if(present(r.unique_files)) add(t("Verified FIT payloads","Geprüfte FIT-Dateien"),uniqueText(r))
+                if(r.metrics_added||r.metrics_known||r.auxiliary_added||r.auxiliary_known) add(t("Additional FIT files retained","Zusätzliche FIT-Dateien gespeichert"),(r.metrics_added||0)+" / "+(r.metrics_known||0)+" "+t("metrics new / known","Metriken neu / bekannt")+" · "+(r.auxiliary_added||0)+" / "+(r.auxiliary_known||0)+" "+t("other new / known","andere neu / bekannt"),"fit_archive")
+                findings(r,"usb-findings-"+group)
             }
             }
             function bluetoothRows(group) {
@@ -1321,7 +1556,7 @@ MainView {
                 add(t("New imports","Neue Importe"),(b.activities_added||0)+" "+t("activities","Aktivitäten")+" · "+(b.snapshots_added||0)+" "+t("snapshots","Snapshots")+" · "+(b.wellness_added||0)+" "+t("health files","Gesundheitsdateien")+(b.bpm_added?" · "+b.bpm_added+" "+t("BP files","Blutdruckdateien"):""))
             if(!devices.length && group==="watch") add(t("Bluetooth setup","Bluetooth-Einrichtung"),t("Put the watch in phone pairing mode and pair it in system Bluetooth settings. Install the helper from the ZIP.","Uhr in den Telefon-Kopplungsmodus versetzen und in den Bluetooth-Systemeinstellungen koppeln. Dienst aus dem ZIP installieren."))
             if(!devices.length && group==="bpm") add(t("No paired blood pressure monitor","Kein gekoppeltes Blutdruckmessgerät"),t("Compatible Garmin file transfer only; physical support is unverified.","Nur kompatibler Garmin-Dateitransfer; Hardware nicht verifiziert."))
-            if(current && b.stage) add(t("Sync stage","Sync-Phase"),b.stage+(b.transport?" · "+b.transport:""),"","","","ble-stage-"+group)
+            if(current && b.stage) add(t("Sync stage","Sync-Phase"),(b.stage==="activity-link-wait"?t("Listening for activity file announcements","Warte auf Aktivitäts-Dateimeldungen"):b.stage==="explore-read"?t("Reading historical activity summaries","Historische Aktivitätszusammenfassungen werden gelesen"):b.stage==="watch-sync-wait"?t("Waiting for watch sync — start sync on the watch now","Warte auf Uhrensync — jetzt Sync an der Uhr starten"):b.stage)+(b.transport?" · "+b.transport:""),"","","","ble-stage-"+group)
             if(group==="watch") {
                 var diag=ownActive?b:((bl.group||"watch")==="watch"?bl:{})
                 var attempts=diag.catalog_attempts||[], attemptLines=[]
@@ -1330,6 +1565,8 @@ MainView {
                     var prefix=(ca.session==="active"?t("Active","Aktiv"):t("Standard","Standard"))+" / "+mode
                     if(present(ca.filter) && present(ca.status)) prefix+=" ["+(ca.status===0?"OK":ca.status===-1?t("no ACK","keine ACK"):String(ca.status))+"]"
                     var line=prefix+": "+(ca.error?message(ca.error):present(ca.bytes)?ca.bytes+" B · "+ca.entries+" "+t("entries","Einträge")+" · "+ca.fit+" FIT · "+ca.supported+" "+t("supported","unterstützt"):t("Reading…","Lese…"))
+                    if(present(ca.activity_entries)) line+=" · "+ca.activity_entries+" "+t("activity candidates","mögliche Aktivitäten")
+                    if(present(ca.activities_added)) line+=" · "+ca.activities_added+" "+t("new activities","neue Aktivitäten")+" / "+(ca.activities_known||0)+" "+t("known activities","bekannte Aktivitäten")
                     var pairs=ca.types||[], other=[]
                     for(var pi=0;pi<pairs.length;pi++) if(pairs[pi].type!==128) other.push(pairs[pi].type+"/"+pairs[pi].subtype+"×"+pairs[pi].count)
                     if(other.length) line+=" ("+t("other types","andere Typen")+": "+other.slice(0,6).join(", ")+(other.length>6?"…":"")+")"
@@ -1338,23 +1575,66 @@ MainView {
                 if(attemptLines.length) {
                     var last=attempts[attempts.length-1]
                     var details="Helper "+(diag.helper_build||"?")+(last.protocol?" · GFDI "+last.protocol:"")+(present(last.advertised_count)?" · "+last.advertised_count+" "+t("advertised types","gemeldete Typen"):"")
-                    add(t("Watch directory attempts","Verzeichnisversuche der Uhr"),details+"\n"+attemptLines.join("\n"),"","","","ble-attempts-watch")
+                    detailCard(t("Watch directory attempts","Verzeichnisversuche der Uhr"),details+" · "+attemptLines.length+" "+t("catalog views · tap for details","Katalogansichten · Details öffnen"),attemptLines,"ble-attempts-watch")
                 } else if(b.helper_build) add(t("Bluetooth helper","Bluetooth-Dienst"),b.helper_build,"","","","ble-attempts-watch")
             }
+            if(group==="watch"){
+                var legacy=info.ble_legacy_history_last||{}
+                if(legacy.finished){
+                    add(t("Last legacy history recovery","Letzte Legacy-Verlaufswiederherstellung"),fitDate(legacy.finished)+" · "+(legacy.error==="no-activity-exposed"?t("No activities exposed by the watch","Uhr meldet keine Aktivitäten"):(legacy.error?bleMessage(legacy.error):t("Complete","Abgeschlossen")))+"\n"+(present(legacy.unique_files)?uniqueText(legacy):""))
+                    if(present(legacy.file_types_count))add(t("Legacy file-type response","Legacy-Dateityp-Antwort"),descriptorText(legacy))
+                    if((legacy.catalog_attempts||[]).length) detailCard(t("Legacy catalog attempts","Legacy-Katalogversuche"),t("Read-only alternate sync · tap for details","Alternativer Nur-Lese-Sync · Details öffnen"),legacy.catalog_attempts.map(function(v){return (v.connection_mode||"")+" · "+(v.transport||"")+" · "+v.filter+" · "+(v.error||((v.activity_entries||0)+" FIT "+t("candidates","Kandidaten")))+" · "+descriptorText(v)}),"legacy-views")
+                }
+                var at=info.ble_activity_test_last||{}
+                if(at.finished){
+                    add(t("Activity transfer test","Aktivitätsübertragungstest"),fitDate(at.finished)+" · "+(at.error==="no-activity-exposed"?t("No activities exposed by the watch","Uhr meldet keine Aktivitäten"):(at.error?bleMessage(at.error):t("Complete","Abgeschlossen")))+"\n"+(at.recent_activities||0)+" "+t("unique activities in last 24 h","eindeutige Aktivitäten der letzten 24 h")+" · "+(at.older_activities||0)+" "+t("older activities","ältere Aktivitäten")+" · "+(at.activity_time_unknown||0)+" "+t("time unknown","Zeit unbekannt"))
+                    if(at.device_xml && at.device_xml.status) add(t("Watch file capabilities","Dateifunktionen der Uhr"),at.device_xml.status+" · "+(at.device_xml.data_types||[]).join(", "))
+                    if((at.catalog_attempts||[]).length)detailCard(t("Activity-only catalog views","Nur-Aktivitäts-Katalogansichten"),t("Tap for details","Details öffnen"),at.catalog_attempts.map(function(v){return v.session+" · "+v.filter+" · "+(v.error||((v.activity_entries||0)+" "+t("candidates","Kandidaten")))+" · "+(v.entries||0)+" "+t("entries","Einträge")}),"ble-activity-test-views")
+                }
+                var al=info.ble_activity_link_last||{}
+                if(al.finished){
+                    var an=al.announcement_counts||{}
+                    add(t("Activity-link result","Aktivitätslink-Ergebnis"),fitDate(al.finished)+" · "+(al.error?bleMessage(al.error):t("Complete","Abgeschlossen"))+"\n"+(al.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(al.activities_known||0)+" "+t("known activities","bekannte Aktivitäten")+" · "+(an.received||0)+" "+t("file announcements","Dateimeldungen")+" · "+(an.candidates||0)+" "+t("activity candidates","Aktivitätskandidaten"))
+                }
+                var ex=info.ble_explore_last||{}
+                if(ex.finished){
+                    var ec=ex.explore_counts||{}
+                    add(t("ExploreSync history result","ExploreSync-Verlaufsergebnis"),fitDate(ex.finished)+" · "+(ex.error?bleMessage(ex.error):ex.status==="complete"?t("Complete","Abgeschlossen"):ex.status==="partial"?t("Partial recovery","Teilweise Wiederherstellung"):bleMessage(ex.status))+"\n"+(ex.activities_added||0)+" "+t("new derived summaries","neue abgeleitete Zusammenfassungen")+" · "+(ex.activities_known||0)+" "+t("known","bekannt")+" · "+(ec.activity_references||0)+" "+t("activity references","Aktivitätsreferenzen")+" · "+(ex.failed||0)+" "+t("invalid summaries","ungültige Zusammenfassungen"))
+                }
+                var history=info.ble_history_last||{}
+                if(history.finished){
+                    var hs=history.status
+                    var historyText=history.error?bleMessage(history.error):hs==="fileaccess-not-advertised"?t("Watch did not advertise FileAccess","Uhr meldet FileAccess nicht"):hs==="capability-no-response"?t("No capability response","Keine Funktionsantwort"):hs==="capability-rejected"?t("Capability request refused","Funktionsanfrage abgelehnt"):hs==="complete"?t("Catalog recovery complete","Katalogwiederherstellung beendet"):hs==="partial"?t("Partial recovery; see diagnostics","Teilweise Wiederherstellung; siehe Diagnose"):t("Recovery unsuccessful","Wiederherstellung nicht erfolgreich")
+                    add(t("Last historical Bluetooth recovery","Letzte Bluetooth-Verlaufswiederherstellung"),fitDate(history.finished)+" · "+historyText+"\n"+(history.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(history.activities_known||0)+" "+t("known activities","bekannte Aktivitäten")+" · "+((history.snapshots_added||0)+(history.snapshots_known||0))+" "+t("snapshots (not activities)","Snapshots (keine Aktivitäten)")+"\n"+(history.pages||0)+" "+t("catalog pages","Katalogseiten")+" · "+(history.activity_candidates||0)+" "+t("FIT candidates","FIT-Kandidaten")+" · "+(history.failed||0)+" "+t("failed","fehlerhaft")+(history.limited?" · "+history.limited+" "+t("limited","begrenzt"):""))
+                    if((history.views||[]).length)detailCard(t("Historical catalog views","Verlaufskatalogansichten"),t("Read-only FileAccess · tap for details","Nur lesender FileAccess · Details öffnen"),history.views.map(function(v){return (v.subtype===null?t("All types","Alle Typen"):"FIT "+v.subtype)+" · "+v.status+" · "+v.items+" "+t("items","Einträge")+" · "+v.pages+" "+t("pages","Seiten")+(v.complete?"":" · "+t("not complete","nicht vollständig"))}),"ble-history-views")
+                }
+                var probe=info.ble_probe_last||{}
+                if(probe.finished) {
+                    var probeText=probe.error?bleMessage(probe.error):probe.status==="catalog"?t("FileAccess catalog returned","FileAccess-Katalog empfangen")+" · "+(probe.catalog_items||0)+" "+t("items","Einträge")+" · "+(probe.activity_candidates||0)+" "+t("activity candidates","mögliche Aktivitäten")+(probe.unknown_items?" · "+probe.unknown_items+" "+t("unclassified","nicht zugeordnet"):"")+(probe.more_pages?" · "+t("more pages available","weitere Seiten verfügbar"):""):probe.status==="fileaccess-not-advertised"?t("Capability response did not advertise FileAccess","Antwort meldet FileAccess nicht"):probe.status==="capability-no-response"?t("No capability response; support is not established","Keine Funktionsantwort; Unterstützung nicht belegt"):probe.status==="catalog-no-response"?t("FileAccess advertised; catalog did not respond","FileAccess gemeldet; keine Katalogantwort"):probe.status==="catalog-rejected"?t("FileAccess catalog request refused","FileAccess-Kataloganfrage abgelehnt"):t("Capability request refused","Funktionsanfrage abgelehnt")
+                    if(present(probe.catalog_status)) probeText+=" · "+t("status","Status")+" "+probe.catalog_status
+                    add(t("Newer Bluetooth catalog check","Neuerer Bluetooth-Katalogtest"),probeText+". "+t("Catalog only; no activity files downloaded.","Nur Katalog; keine Aktivitätsdateien geladen."),"","","","ble-fileaccess-probe")
+                }
+            }
             if(!ownActive && bl.finished && (bl.group||"watch")===group) {
-                add(t("Last Bluetooth import","Letzter Bluetooth-Import"),bl.added+t(" new · "," neu · ")+bl.skipped+t(" known · "," bekannt · ")+bl.failed+t(" rejected"," abgelehnt")+(bl.error?" · "+bleMessage(bl.error):""))
+                add(t("Last Bluetooth import","Letzter Bluetooth-Import"),bl.added+t(" new · "," neu · ")+bl.skipped+t(" known · "," bekannt · ")+bl.failed+t(" failed"," fehlerhaft")+(bl.ignored?" · "+bl.ignored+t(" excluded"," ausgeschlossen"):"")+(bl.unrecognized?" · "+bl.unrecognized+t(" unrecognized"," nicht zugeordnet"):"")+(bl.error?" · "+bleMessage(bl.error):""))
                 var sleepCounts=(bl.catalog_types||[]).filter(function(x){return x.subtype===49})
                 var sleepNote=sleepCounts.length?" · "+(sleepCounts[0].added||0)+" "+t("new sleep files","neue Schlafdateien")+" · "+(sleepCounts[0].known||0)+" "+t("known sleep files","bekannte Schlafdateien"):""
                 if(present(bl.snapshots_added))
-                    add(t("Imported content","Importierte Inhalte"),(bl.activities_added||0)+" "+t("new activities","neue Aktivitäten")+" · "+(bl.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(bl.snapshots_known||0)+" "+t("known snapshots","bekannte Snapshots")+" · "+(bl.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+" · "+(bl.wellness_known||0)+" "+t("known health files","bekannte Gesundheitsdateien")+(bl.bpm_added||bl.bpm_known?" · "+(bl.bpm_added||0)+" "+t("new BP files","neue Blutdruckdateien")+" · "+(bl.bpm_known||0)+" " +t("known BP files","bekannte Blutdruckdateien"):"")+sleepNote)
+                    add(t("Imported content","Importierte Inhalte"),(bl.activities_added||0)+" "+t("new activities","neue Aktivitäten")+(present(bl.activities_known)?" · "+bl.activities_known+" "+t("known activities","bekannte Aktivitäten"):"")+" · "+(bl.snapshots_added||0)+" "+t("new snapshots","neue Snapshots")+" · "+(bl.snapshots_known||0)+" "+t("known snapshots","bekannte Snapshots")+" · "+(bl.wellness_added||0)+" "+t("new health files","neue Gesundheitsdateien")+" · "+(bl.wellness_known||0)+" "+t("known health files","bekannte Gesundheitsdateien")+(bl.bpm_added||bl.bpm_known?" · "+(bl.bpm_added||0)+" "+t("new BP files","neue Blutdruckdateien")+" · "+(bl.bpm_known||0)+" " +t("known BP files","bekannte Blutdruckdateien"):"")+sleepNote)
             }
             for(var j=0;j<devices.length;j++) {
                 var watch=devices[j]
                 add(watch.name,watch.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"),"","","","paired-"+watch.id)
                 if(!active) {
-                    add(t("Sync over Bluetooth","Per Bluetooth synchronisieren"),watch.active_default?watch.name+" · "+t("Active Garmin session; may answer a clock request","Aktive Garmin-Sitzung; kann eine Uhrzeitanfrage beantworten"):watch.name,"ble_sync",watch.id)
-                    add(t("Verify all Bluetooth files","Alle Bluetooth-Dateien prüfen"),watch.active_default?t("Re-read available files, including health data","Verfügbare Dateien einschließlich Gesundheitsdaten erneut lesen"):watch.name,"ble_verify",watch.id)
-                    if(group==="watch" && watch.active_default) add(t("Sync using standard session","Mit Standardsitzung synchronisieren"),t("Compatibility alternative if the active session fails","Kompatibilitätsalternative bei Fehlern der aktiven Sitzung"),"ble_standard",watch.id)
+                    add(t("Sync over Bluetooth","Per Bluetooth synchronisieren"),watch.active_default?watch.name+" · "+t("Active Garmin session + standard activity check; may answer a clock request","Aktive Garmin-Sitzung + Standard-Aktivitätsprüfung; kann eine Uhrzeitanfrage beantworten"):watch.name,"ble_sync",watch.id)
+                    add(t("Verify all Bluetooth files","Alle Bluetooth-Dateien prüfen"),watch.active_default?t("Historical recovery: check both sessions and all directory views; read summaries and supplemental files","Verlaufswiederherstellung: beide Sitzungen und alle Katalogansichten prüfen; Zusammenfassungen und Zusatzdateien lesen"):watch.name,"ble_verify",watch.id)
+                    if(group==="watch") add(t("Sync activities on this connection","Aktivitäten über diese Verbindung synchronisieren"),t("Current-link request; checks activity files and listens for new file announcements for up to 60 s. Save an activity first.","Anfrage über aktuelle Verbindung; prüft Aktivitätsdateien und wartet bis zu 60 s auf Dateimeldungen. Zuerst eine Aktivität speichern."),"ble_activity_link",watch.id)
+                    if(group==="watch") add(t("Recover activity summaries (ExploreSync)","Aktivitätszusammenfassungen wiederherstellen (ExploreSync)"),t("Experimental read-only history service; may take four minutes. Saves derived summaries, not original FIT recordings.","Experimenteller Nur-Lese-Verlaufsdienst; kann vier Minuten dauern. Speichert abgeleitete Zusammenfassungen, keine Original-FIT-Aufzeichnungen."),"ble_explore_history",watch.id)
+                    if(group==="watch") add(t("Test activity transfer / recover history","Aktivitätsübertragung testen / Verlauf laden"),t("Save a short activity first. Activity-only active check; if needed, start sync on the watch during the 15 s wait. Read-only capability check.","Zuerst kurze Aktivität speichern. Nur Aktivitäten aktiv prüfen; falls nötig während 15 s Wartezeit Sync an der Uhr starten. Dateifunktionen nur lesen."),"ble_activity_test",watch.id)
+                    if(group==="watch") add(t("Recover legacy activity history","Legacy-Aktivitätsverlauf wiederherstellen"),t("Alternate phone-initiated sync and supported registration channels, read-only.","Alternativer vom Telefon gestarteter Sync und unterstützte Registrierungskanäle, nur lesend."),"ble_legacy_history",watch.id)
+                    if(group==="watch") add(t("Recover historical activities","Historische Aktivitäten wiederherstellen"),t("Experimental read-only FileAccess catalog and transfer. May answer a clock request. Use USB if the watch does not expose history.","Experimenteller nur lesender FileAccess-Katalog und Transfer. Kann eine Uhrzeitanfrage beantworten. USB nutzen, wenn die Uhr keinen Verlauf meldet."),"ble_history",watch.id)
+                    if(group==="watch") add(t("Inspect newer activity catalog","Neueren Aktivitätskatalog prüfen"),t("Experimental FileAccess capability and one catalog page; no file downloads. May answer a clock request.","Experimentelle FileAccess-Funktionsprüfung und eine Katalogseite; kein Dateidownload. Kann eine Uhrzeitanfrage beantworten."),"ble_fileaccess_probe",watch.id)
+                    if(group==="watch" && watch.active_default) add(t("Sync using standard session","Mit Standardsitzung synchronisieren"),t("Check the original catalog without active initialization","Originalkatalog ohne aktive Initialisierung prüfen"),"ble_standard",watch.id)
                     else if(group==="watch") add(t("Sync health data (active session)","Gesundheitsdaten synchronisieren (aktive Sitzung)"),t("Experimental: try pending, default and all-file catalogs; retry the original session if empty. May answer a clock request.","Experimentell: ausstehende, Standard- und vollständige Kataloge versuchen; bei leerem Katalog Originalsitzung wiederholen. Kann eine Uhrzeitanfrage beantworten."),"ble_recovery",watch.id)
                     if(b.auto!==watch.id) add(t("Enable automatic Bluetooth sync","Automatischen Bluetooth-Sync aktivieren"),t("Every 15 minutes while the phone is awake","Alle 15 Minuten bei aktivem Telefon"),"ble_auto",watch.id)
                 }
@@ -1362,21 +1642,35 @@ MainView {
             if(b.auto && (devices.some(function(x){return x.id===b.auto}) || (group==="watch" && !(b.devices||[]).some(function(x){return x.id===b.auto})))) add(t("Disable automatic Bluetooth sync","Automatischen Bluetooth-Sync deaktivieren"),t("Stops future automatic attempts","Stoppt zukünftige automatische Versuche"),"ble_stop_auto",true)
             if(bl.finished && (bl.group||"watch")===group) {
                 if(bl.stage) add(t("Last sync stage","Letzte Sync-Phase"),bl.stage+(bl.transport?" · "+bl.transport:"")+(bl.dbus_error?" · "+bl.dbus_error:""))
-                if(bl.catalog_read || (!present(bl.catalog_read) && present(bl.total))) add(t("Available FIT files","Verfügbare FIT-Dateien"),String(bl.total)+" "+t("supported","unterstützt")+(present(bl.activity_files)?" · "+bl.activity_files+" "+t("activities","Aktivitäten"):"")+(present(bl.wellness_files)?" · "+bl.wellness_files+" "+t("daily health files","tägliche Gesundheitsdateien"):"")+(present(bl.snapshot_files)?" · "+bl.snapshot_files+" "+t("separate Health Snapshot files","separate Health-Snapshot-Dateien"):""))
+                if(bl.catalog_read || (!present(bl.catalog_read) && present(bl.total))) add(t("Available FIT files","Verfügbare FIT-Dateien"),String(bl.total)+" "+(bl.recovery_scan?t("selected references","ausgewählte Referenzen"):t("supported","unterstützt"))+(present(bl.activity_files)?" · "+bl.activity_files+" "+(bl.dual_catalog?t("activity catalog candidates","mögliche Aktivitäten in Katalogen"):t("activities","Aktivitäten")):"")+(present(bl.wellness_files)?" · "+bl.wellness_files+" "+t("daily health files","tägliche Gesundheitsdateien"):"")+(present(bl.snapshot_files)?" · "+bl.snapshot_files+" "+t("separate Health Snapshot files","separate Health-Snapshot-Dateien"):""))
                 if(group==="watch" && !(bl.catalog_attempts||[]).length && present(bl.directory_filter_status)) add(t("Full catalog request","Vollständigen Katalog anfordern"),bl.directory_filter_status===0?t("Accepted","Akzeptiert"):bl.directory_filter_status===-1?t("No response; using available catalog","Keine Antwort; verfügbarer Katalog wird verwendet"):t("Not accepted; using available catalog","Nicht akzeptiert; verfügbarer Katalog wird verwendet"))
                 if(group==="watch" && bl.catalog_read) {
-                    var names={4:t("Activities / possible snapshots","Aktivitäten / mögliche Snapshots"),14:t("Blood pressure","Blutdruck"),15:t("Monitoring","Monitoring"),28:t("Monitoring (A)","Monitoring (A)"),32:t("Monitoring (B)","Monitoring (B)"),44:t("Health metrics","Gesundheitsmetriken"),49:t("Sleep","Schlaf"),68:"HRV",70:"Health Snapshot"}
+                    var names={4:t("Activities / possible snapshots","Aktivitäten / mögliche Snapshots"),20:t("Activity summaries","Aktivitätszusammenfassungen"),33:t("Multisport","Multisport"),14:t("Blood pressure","Blutdruck"),15:t("Monitoring","Monitoring"),28:t("Monitoring (A)","Monitoring (A)"),32:t("Monitoring (B)","Monitoring (B)"),44:t("Health metrics","Gesundheitsmetriken"),49:t("Sleep","Schlaf"),68:"HRV",70:"Health Snapshot"}
                     var types=bl.catalog_types||[], lines=[]
                     for(var k=0;k<types.length;k++) {
                         var c=types[k]
                         lines.push((names[c.subtype]||t("FIT type ","FIT-Typ ")+c.subtype)+" · "+c.available+" "+t("available","verfügbar")+(c.selected?" / "+c.added+" "+t("new","neu")+" / "+c.known+" "+t("known","bekannt")+" / "+c.failed+" "+t("rejected","abgelehnt"):" · "+t("not selected","nicht ausgewählt")))
                     }
-                    if(lines.length) add(t("Watch file catalog","Dateikatalog der Uhr"),lines.join("\n"),"","","","ble-catalog-"+group)
+                    if(lines.length) detailCard(t("Watch file catalog","Dateikatalog der Uhr"),lines.length+" "+t("file types · tap for details","Dateitypen · Details öffnen"),lines,"ble-catalog-"+group)
                     else add(t("Watch file catalog","Dateikatalog der Uhr"),t("No FIT entries in the returned directories. This does not mean data were deleted from the watch.","Keine FIT-Einträge in den erhaltenen Verzeichnissen. Das bedeutet nicht, dass Daten von der Uhr gelöscht wurden."),"","","","ble-catalog-"+group)
+                    if(bl.recovery_scan) add(t("Additional FIT investigation","Zusätzliche FIT-Prüfung"),(bl.inspected_extra||0)+" "+t("extra FIT references selected (types 58, 72, 74)","zusätzliche FIT-Referenzen ausgewählt (Typen 58, 72, 74)")+(bl.inspection_limited?" · "+bl.inspection_limited+" "+t("not inspected due to safety limit","wegen Sicherheitslimit nicht geprüft"):"")+(bl.inspection_error?" · "+t("Diagnostic interrupted: ","Diagnose unterbrochen: ")+message(bl.inspection_error):""))
+                    candidateDetails(bl.activity_candidates||[],"ble-candidates-watch")
+                    if(bl.dual_catalog && !bl.error && !bl.activities_added) {
+                        var standardAttempts=(bl.catalog_attempts||[]).filter(function(a){return a.purpose==="activity-check"})
+                        var standardCount=standardAttempts.reduce(function(n,a){return n+(a.activity_entries||0)},0)
+                        add(t("No new activity imported","Keine neue Aktivität importiert"),(bl.activities_known||0)+" "+t("known activity references","bekannte Aktivitätsreferenzen")+" · "+standardCount+" "+t("standard catalog candidates","mögliche Aktivitäten im Standardkatalog")+". "+t("A candidate can be a Health Snapshot. Use Verify all Bluetooth files and USB Verify all files to check for historical FITs.","Ein Kandidat kann ein Health Snapshot sein. Alle Bluetooth-Dateien und USB-Dateien prüfen, um ältere FIT-Dateien zu finden."),"","","","ble-activity-result-watch")
+                    }
                     if(!bl.wellness_files) add(t("Daily health files not exposed","Keine täglichen Gesundheitsdateien bereitgestellt"),t("The watch did not list supported daily health files. Try the active-session sync or USB.","Die Uhr listete keine unterstützten täglichen Gesundheitsdateien. Aktive Sitzung oder USB versuchen."))
                     if(!bl.snapshots_added && !bl.snapshots_known) add(t("No Health Snapshot imported","Kein Health Snapshot importiert"),bl.snapshot_files?t("Snapshot files were listed but none could be imported. See rejected files below.","Snapshot-Dateien wurden gelistet, aber keine konnte importiert werden. Abgelehnte Dateien siehe unten."):t("No separate Snapshot file was listed; snapshots may also be stored as activities. Try the active-session sync or USB.","Keine separate Snapshot-Datei gelistet; Snapshots können auch als Aktivitäten vorliegen. Aktive Sitzung oder USB versuchen."))
                 }
-                issues(bl.issues||[])
+                if(present(bl.unique_files)) add(t("Verified FIT payloads","Geprüfte FIT-Dateien"),uniqueText(bl))
+                if(present(bl.file_types_count)){
+                    add(t("Advertised file types","Gemeldete Dateitypen"),descriptorText(bl))
+                    if((bl.file_type_entries||[]).length)detailCard(t("File-type descriptors","Dateityp-Deskriptoren"),t("Tap for type and subtype","Typ und Subtyp öffnen"),bl.file_type_entries.map(function(v){return v.type+"/"+v.subtype+" · "+(v.label||"")+" · "+v.label_length+" B"}),"ble-type-descriptors")
+                }
+                if(bl.metrics_added||bl.metrics_known||bl.auxiliary_added||bl.auxiliary_known) add(t("Additional FIT files retained","Zusätzliche FIT-Dateien gespeichert"),(bl.metrics_added||0)+" / "+(bl.metrics_known||0)+" "+t("metrics new / known","Metriken neu / bekannt")+" · "+(bl.auxiliary_added||0)+" / "+(bl.auxiliary_known||0)+" "+t("other new / known","andere neu / bekannt"),"fit_archive")
+                if(bl.connection_attempts && bl.connection_attempts.length) detailCard(t("Bluetooth connection attempts","Bluetooth-Verbindungsversuche"),bl.connection_attempts.length+" "+t("attempts","Versuche")+" · "+(bl.link_retries||0)+" "+t("link retries","Link-Wiederholungen"),bl.connection_attempts.map(function(x){return x.session+" #"+x.attempt+" · "+(x.error||x.stage)+(x.connect_reason?" · "+x.connect_reason:"")}),"ble-links-"+group)
+                findings(bl,"ble-findings-"+group)
             }
             }
             deviceHeading(t("WATCHES","UHREN"))
@@ -1570,7 +1864,8 @@ MainView {
             section(t("STORAGE & DIAGNOSTICS","SPEICHER & DIAGNOSE"))
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
-            add("openExpress   /   0.35.0",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            diagnosticControls()
+            add("openExpress   /   0.43.0",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
@@ -1582,9 +1877,20 @@ MainView {
         healthDay=""; healthMode="daily"; dayRequest++
         feed.positionViewAtBeginning()
     }
+    function uniqueText(r) {
+        return r.unique_files+" "+t("unique verified FITs","eindeutige geprüfte FITs")+" · "+r.verified_references+" "+t("verified references","geprüfte Referenzen")+" · "+r.duplicate_references+" "+t("duplicates","Duplikate")+"\n"+((r.unique_activities_added||0)+(r.unique_activities_known||0))+" "+t("unique activities","eindeutige Aktivitäten")+" · "+((r.unique_snapshots_added||0)+(r.unique_snapshots_known||0))+" "+t("unique snapshots","eindeutige Snapshots")
+    }
+    function descriptorText(r) {
+        return (r.file_types_count||0)+" "+t("advertised types","gemeldete Typen")+" · "+(r.file_types_bytes||0)+" B · "+(r.file_types_decoded?t("decoded","dekodiert"):t("layout unconfirmed","Struktur unbestätigt"))
+    }
     function act(r) {
         var k=r.action
-        if(k==="gpx_ble_discover") sendGpxBle("discover", "")
+        if(k==="diagnostics_export") exportDiagnostics()
+        else if(k==="diagnostic_expand") { var next=Object.assign({},diagnosticExpanded); next[r.value]=!next[r.value]; diagnosticExpanded=next }
+        else if(k==="fit_archive") { archiveSelected=null; archiveResult={}; archiveRaw=false; archiveRequest++; go(10) }
+        else if(k==="fit_archive_open") openArchive(r.value)
+        else if(k==="fit_raw") archiveRaw=!archiveRaw
+        else if(k==="gpx_ble_discover") sendGpxBle("discover", "")
         else if(k==="gpx_ble_discover_tracks") sendGpxBle("discover-tracks", "")
         else if(k==="gpx_ble_pair") selectGpxBle(r.value.job,r.value.device)
         else if(k==="gpx_ble_files") sendGpxBle("files",r.value)
@@ -1658,6 +1964,7 @@ MainView {
             polling=false
             if(info.live.id!==result.live.id || info.live.bus!==result.live.bus || info.live.addr!==result.live.addr) gpxConfirm=""
             if(JSON.stringify(info)!==JSON.stringify(result)) info=result
+            if(diagnosticFeedback.ok && result.diagnostics_export && result.diagnostics_export.id===diagnosticFeedback.id) diagnosticFeedback={}
             if(pdfFeedback.ok && result.report_export && result.report_export.id===pdfFeedback.id) pdfFeedback={}
             if(seenRevision!==String(result.revision) && (seenRevision==="" || (result.live.code!=="importing" && (!result.ble || result.ble.code!=="importing")))) {
                 seenRevision=String(result.revision)
@@ -1672,7 +1979,7 @@ MainView {
             addImportPath(Qt.resolvedUrl("."))
             importModule("mobile",function(){win.ready=true;win.poll()})
         }
-        onError: { win.gpxRequesting=false; win.gpxBleRequesting=false; if(win.pdfRequesting) {win.pdfRequesting=false;win.pdfFeedback={code:"error",error:"generate"}}; win.errorText=traceback; win.busy=false; win.polling=false; if(win.page===9) {win.manualBusy=false;win.manualError=win.manualErrorMessage("");if(!win.manualDraft) win.manualData={error:true}}; if(win.page===6) win.periodData={error:true}; if(win.page===7 || win.page===8) {win.scaleSources={};win.scaleResult={error:true}} }
+        onError: { if(win.diagnosticRequesting) {win.diagnosticRequesting=false;win.diagnosticFeedback={code:"error",error:"generate"}}; win.gpxRequesting=false; win.gpxBleRequesting=false; if(win.pdfRequesting) {win.pdfRequesting=false;win.pdfFeedback={code:"error",error:"generate"}}; win.errorText=traceback; win.busy=false; win.polling=false; if(win.page===9) {win.manualBusy=false;win.manualError=win.manualErrorMessage("");if(!win.manualDraft) win.manualData={error:true}}; if(win.page===6) win.periodData={error:true}; if(win.page===7 || win.page===8) {win.scaleSources={};win.scaleResult={error:true}} }
     }
     Rectangle {
         anchors.fill: parent
@@ -1681,8 +1988,8 @@ MainView {
             anchors.fill: parent
             Item {
                 width: parent.width; height: 74*u
-                Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.35.0"; color:accent; font.pixelSize:13*u }
+                Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):page===10?t("FIT archive","FIT-Archiv"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.43.0"; color:accent; font.pixelSize:13*u }
             }
             ListView {
                 id: feed

@@ -28,3 +28,15 @@ Installing this release does not install a USB storage kernel driver or UDisks d
 
 - Garmin support: <https://support.garmin.com/en-US/?faq=Wkf9e0fPST0gP0KoM63DK9>
 - UDisks manual: <https://manpages.ubuntu.com/manpages/jammy/man1/udisksctl.1.html>
+
+
+## 0.38.0 historical activity recovery
+
+Normal mass-storage and GVfs scans now include known Archive and History folders (and activity-tree children) and readable FIT paths supplied by the device XML. **Verify all files** additionally searches the selected Garmin directory and its subfolders, regardless of folder name, with an eight-level / 512-directory / 30,000-entry traversal limit. It does not recursively search unrelated drives, follow links, or cross filesystem boundaries. Direct MTP applies the equivalent bounded traversal under its Garmin folder. No device file is written, renamed or removed. Files found during recovery still pass FIT integrity and content classification before local import.
+
+Last import includes new/known counts by content, per-folder counts and structured rejected-file metadata. Valid but unsupported files are not treated as damaged or imported as fake activities. Successful original activity summaries and multisport FITs require a recorded session. Repeating Verify may report known files; the local activity list is content-deduplicated.
+
+
+## 0.39.0: confirmed summary activities and compact diagnostics
+
+Normal read-only imports now include Garmin/Summary, MltSport, Totals and Records. The user confirmed three older Hiking summaries on firmware 17.22. The expanded recovery scan distinguishes expected configuration exclusions, unrecognized valid FITs, archived supplemental files and genuine errors. No writes or resets of the watch, no invented GPS data. See HISTORY-RECOVERY.md.

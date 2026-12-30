@@ -102,9 +102,14 @@ def directory(raw,subtypes=(4,14,15,28,32,44,49,68,70)):
     return sorted(entries,key=lambda e:(e[3],e[0]),reverse=True)
 
 WATCH_WELLNESS_TYPES=frozenset((15,28,32,44,49,68))
-WATCH_FIT_TYPES=WATCH_WELLNESS_TYPES | {4,14,70}
+WATCH_ACTIVITY_TYPES=frozenset((4,20,33))
+WATCH_AUX_TYPES=frozenset((10,29))
+WATCH_FIT_TYPES=WATCH_WELLNESS_TYPES | WATCH_ACTIVITY_TYPES | WATCH_AUX_TYPES | {14,70}
+# Only the formerly excluded categories actually reported by this watch.
+# Their numeric type does not imply they contain activities.
+WATCH_INSPECT_TYPES=frozenset((38,41,58,72,74))
 
-def watch_catalog(raw):
+def watch_catalog(raw,inspect_extra=False):
     """FIT-only catalog, including unknown subtypes for diagnostics.
 
     Unlike a positional header assumption, ignore reserved indexes and only
@@ -119,13 +124,13 @@ def watch_catalog(raw):
         if index in (0,0xfffd) or datatype!=128:
             continue
         counts[subtype]+=1
-        if subtype not in WATCH_FIT_TYPES:continue
+        if subtype not in WATCH_FIT_TYPES and not (inspect_extra and subtype in WATCH_INSPECT_TYPES):continue
         if index in seen:raise ProtocolError('bad-directory')
         seen.add(index)
         entries.append((subtype,flags,(index,number,size,stamp)))
     # Health Snapshot and daily/nightly files first. A problematic unrelated
     # workout cannot prevent the already available health data from importing.
-    entries.sort(key=lambda e:(2 if e[0]==70 else 1 if e[0] in WATCH_WELLNESS_TYPES else 0,e[2][3],e[2][0]),reverse=True)
+    entries.sort(key=lambda e:(3 if e[0]==70 else 2 if e[0] in WATCH_WELLNESS_TYPES else 1 if e[0] in WATCH_FIT_TYPES else 0,e[0] in (72,74),e[2][3],e[2][0]),reverse=True)
     return entries,counts
 
 def catalog_summary(raw):
@@ -216,6 +221,55 @@ def gdi_sync_status(raw):
     statuses=[v for n,w,v in protobuf_fields(response[0]) if n==1 and w==0]
     return statuses[0] if len(statuses)==1 and statuses[0] in (0,1,2) else None
 
+# Pinned Gadgetbridge FileType.java (Instinct 2S), numeric classification.
+TYPE_NAMES={(128,38):'scorecard',(128,41):'change-log',(255,245):'shutdown-report',
+            (255,247):'ulf-log',(255,248):'kpi-log'}
+DIAGNOSTIC_LABELS={(255,245):'ErrorShutdownReports',(255,247):'ULFLogs',(255,248):'KPI'}
+def safe_descriptor_label(typ,sub,label):
+    if typ==128 and label.lower()==f'fit_type_{sub}':return f'FIT_TYPE_{sub}'
+    expected=DIAGNOSTIC_LABELS.get((typ,sub))
+    if expected and label.lower()==expected.lower():return expected
+    return {'gpx':'GPX','.gpx':'GPX','gps exchange format':'GPX','application/gpx+xml':'GPX',
+            'fit':'FIT','activity':'Activity','course':'Course','workout':'Workout','monitoring':'Monitoring'}.get(label.lower(),'')
+
+def sync_signal_info(payload):
+    """Legacy 5037 type, byte count and flags; malformed payload is not decoded."""
+    out=dict(sync_signal_decoded=False)
+    if len(payload) not in (6,10) or payload[1]!=len(payload)-2:return out
+    mask=int.from_bytes(payload[2:],'little')
+    return dict(sync_signal_decoded=True,sync_signal_type=payload[0],sync_signal_size=payload[1],
+                sync_signal_bits=[n for n in range(payload[1]*8) if mask & (1<<n)],
+                sync_activity_requested=bool(mask & (1<<5)),sync_summary_requested=bool(mask & (1<<21)))
+
+def file_type_descriptors(body):
+    """Bounded legacy count/type/subtype/label descriptors; never store raw labels.
+    If the layout differs, report shape and parse failure rather than guessing.
+    """
+    if not body:return dict(file_types_decoded=False,file_types_bytes=0)
+    count=body[0]
+    result=dict(file_types_count=count,file_types_bytes=len(body),file_types_decoded=False,
+                file_type_entries=[],file_types_parsed=0)
+    pos=1
+    entries=[]
+    gpx=[]
+    for _ in range(count):
+        if pos+3>len(body):break
+        typ,sub,sz=body[pos:pos+3]
+        pos+=3
+        if pos+sz>len(body):break
+        label=body[pos:pos+sz].strip(b'\0 ').lower()
+        pos+=sz
+        # Exact generic names only. A vendor label could contain personal data.
+        safe=safe_descriptor_label(typ,sub,label.decode('ascii',errors='replace'))
+        if safe=='GPX':gpx.append(f'{typ}/{sub}')
+        if len(entries)<64:entries.append(dict(type=typ,subtype=sub,label=safe,label_length=sz))
+        result['file_types_parsed']+=1
+    result['file_types_remaining']=len(body)-pos
+    if result['file_types_parsed']==count and pos==len(body):
+        result.update(file_types_decoded=True,file_type_entries=entries,gpx_types=sorted(set(gpx)))
+    return result
+
+
 class Session:
     def __init__(self,transport,client_id,trace=lambda **kw:None,active_sync=False):
         self.transport=transport
@@ -223,6 +277,7 @@ class Session:
         self.file_types=None
         self.active_sync=active_sync
         self.sync_signaled=False
+        self.sync_signals=[]
         self.response_statuses={}
         self.gdi_id=None
         self.gdi_data=bytearray()
@@ -235,6 +290,10 @@ class Session:
         self.pending=[]
         self.device_info=False
         self.configuration=False
+        self.activity_notifications=False
+        self.announcements=[]
+        self.announcement_seen=set()
+        self.announcement_counts=Counter()
     def send(self,kind,payload=b'',compact=None):
         self.transport.send(frame(kind,payload,compact))
     def ack(self,kind,compact,payload=b'',status=0):
@@ -282,17 +341,38 @@ class Session:
             caps=payload[1:1+payload[0]]
             modern=bool(len(caps)>11 and caps[11]&4)
             self.trace(stage="configuration",configuration=True,modern_protocol=modern)
-            if modern:
+            if modern and not getattr(self,'probe_only',False):
                 raise ProtocolError('unsupported-protocol') # modern FileAccess/Sync2
             if not self.configuration:
                 self.send(5050,b'\x01\x29') # FIT link, sync, host-initiated sync
                 self.configuration=True
+        elif kind==5009 and self.activity_notifications:
+            # FILE_AVAILABLE: watch-originated directory entry, optional byte.
+            if len(payload) not in (16,17):
+                self.ack(kind,compact,status=5)
+                self.announcement_counts['invalid']+=1
+                return
+            index,typ,sub,number,tf,flags,size,stamp=struct.unpack_from('<HBBHBBII',payload)
+            self.ack(kind,compact)
+            self.announcement_counts['received']+=1
+            if typ!=128 or sub not in WATCH_ACTIVITY_TYPES:
+                self.announcement_counts['other']+=1
+            elif not 0<index<0xfffd or not 0<size<=16*1024**2 or not flags&0x80 or flags&4:
+                self.announcement_counts['invalid']+=1
+            elif payload[:16] not in self.announcement_seen and len(self.announcement_seen)<128:
+                self.announcement_seen.add(payload[:16])
+                self.announcements.append(payload[:16])
+                self.announcement_counts['candidates']+=1
+            else:
+                self.announcement_counts['limited']+=1
         elif self.active_sync and kind==SYNCHRONIZATION:
             # Expected device-initiated synchronization event. ACK receipt;
             # never claim a sync completed or archive remote files.
             self.ack(kind,compact)
             self.sync_signaled=True
-            self.trace(sync_request_received=True)
+            signal=sync_signal_info(payload)
+            if len(self.sync_signals)<16:self.sync_signals.append(signal)
+            self.trace(sync_request_received=True,**signal)
         elif self.active_sync and kind==5052:
             try:reply=phone_time_reply(payload)
             except ProtocolError:
@@ -319,32 +399,7 @@ class Session:
                 status=payload[2]
                 self.file_types=dict(file_types_status=status)
                 if status==0 and len(payload)>=4:
-                    self.file_types['file_types_count']=payload[3]
-                    # Public legacy format: count, then type/subtype/name-length/name.
-                    # Classify explicit GPX labels; restrict display labels to safe
-                    # protocol metadata, excluding markup and identifiers of arbitrary length.
-                    pos=4
-                    found=[]
-                    entries=[]
-                    count=payload[3]
-                    for _ in range(count):
-                        if pos+3>len(payload):break
-                        typ,sub,sz=payload[pos:pos+3]
-                        pos+=3
-                        if pos+sz>len(payload):break
-                        label=payload[pos:pos+sz].strip(b'\0 ')
-                        pos+=sz
-                        safe=label.decode('ascii') if re.fullmatch(rb'[A-Za-z0-9 _./()+:-]{1,48}',label) else ''
-                        if len(entries)<64:
-                            entries.append(dict(type=typ,subtype=sub,label=safe))
-                        label=label.lower()
-                        if label in (b'gpx',b'.gpx',b'gps exchange format',b'application/gpx+xml'):
-                            found.append(f'{typ}/{sub}')
-                    else:
-                        if pos==len(payload):
-                            self.file_types['gpx_types']=sorted(set(found))
-                            self.file_types['file_type_entries']=entries
-                            self.file_types['file_types_decoded']=True
+                    self.file_types.update(file_type_descriptors(payload[3:]))
                 self.trace(stage='file-types-response',**self.file_types)
         elif 5100<=kind<=5199:
             self.trace(stage='application-authentication',authentication_message=kind)
@@ -422,6 +477,61 @@ class Session:
     def request_all_files(self,seconds=4):
         return self.request_directory_filter(0,seconds)
 
+    def request_gdi_sync(self,use_this_connection=False):
+        # Documented legacy sync startup uses the Core.SyncRequest
+        # Smart extension. The empty request is the observed wire form.
+        self.gdi_id=1
+        self.gdi_data.clear()
+        self.gdi_total=None
+        self.gdi_status=None
+        self.response_statuses.pop(GDI_REQUEST,None)
+        body=smart(13,1,pb_uint(1,1)) if use_this_connection else b'\x6a\x02\x0a\x00'
+        self.trace(stage='gdi-sync-request')
+        self.send(GDI_REQUEST,struct.pack('<HIII',self.gdi_id,0,len(body),len(body))+body)
+        self.wait_for(lambda:(self.sync_signaled and not use_this_connection) or self.gdi_status is not None or self.response_statuses.get(GDI_REQUEST,0)!=0,8)
+        self.trace(gdi_request_status=self.response_statuses.get(GDI_REQUEST,-1))
+        if not self.sync_signaled and self.gdi_status==1:self.wait_for(lambda:self.sync_signaled,4)
+
+    def activity_link_initialize(self):
+        """Explicit current-link Core SyncRequest, never originate event 5037."""
+        self.activity_notifications=True
+        self.initialize(query_types=False)
+        self.trace(stage='activity-foreground')
+        self.response_statuses.pop(SYSTEM_EVENT,None)
+        self.send(SYSTEM_EVENT,b'\x06\x00')
+        self.wait_for(lambda:SYSTEM_EVENT in self.response_statuses,4)
+        self.trace(foreground_status=self.response_statuses.get(SYSTEM_EVENT,-1))
+        self.trace(stage='activity-link-request')
+        self.request_gdi_sync(use_this_connection=True)
+        self.response_statuses.pop(SYSTEM_EVENT,None)
+        self.send(SYSTEM_EVENT,b'\x08\x00')
+        self.wait_for(lambda:SYSTEM_EVENT in self.response_statuses,4)
+        self.trace(sync_request_received=self.sync_signaled)
+
+    def legacy_history_initialize(self):
+        """Alternative phone-initiated Core.SyncRequest BEFORE any system event.
+        Select pending then request capabilities in the resulting sync session.
+        No sync-complete or archive messages are sent.
+        """
+        if not self.active_sync:raise ProtocolError('invalid')
+        self.initialize(query_types=False)
+        self.trace(stage='gdi-first-sync',sync_request_received=False)
+        self.request_gdi_sync()
+        if not self.sync_signaled:self.wait_for(lambda:self.sync_signaled,4)
+        self.trace(sync_request_received=self.sync_signaled)
+
+    def watch_initiated_initialize(self):
+        """Wait for a spontaneous sync after ordinary handshake, no host trigger."""
+        self.initialize(query_types=False)
+        self.trace(stage='watch-sync-wait')
+        return self.wait_for(lambda:self.sync_signaled,15)
+
+    def query_view_types(self):
+        self.file_types=None
+        self.query_file_types()
+        self.wait_for(lambda:self.file_types is not None,3)
+        return dict(self.file_types or {})
+
     def active_initialize(self,require_types=True,select_all=True):
         if not self.active_sync:raise ProtocolError('invalid')
         self.initialize(query_types=False)
@@ -439,15 +549,7 @@ class Session:
         if not self.sync_signaled:
             self.wait_for(lambda:self.sync_signaled,4)
         if not self.sync_signaled:
-            # Documented legacy sync startup uses the Core.SyncRequest
-            # Smart extension. The empty request is the observed wire form.
-            self.gdi_id=1
-            body=b'\x6a\x02\x0a\x00'
-            self.trace(stage='gdi-sync-request')
-            self.send(GDI_REQUEST,struct.pack('<HIII',self.gdi_id,0,len(body),len(body))+body)
-            self.wait_for(lambda:self.sync_signaled or self.gdi_status is not None or self.response_statuses.get(GDI_REQUEST,0)!=0,8)
-            self.trace(gdi_request_status=self.response_statuses.get(GDI_REQUEST,-1))
-            if not self.sync_signaled and self.gdi_status==1:self.wait_for(lambda:self.sync_signaled,4)
+            self.request_gdi_sync()
         self.trace(sync_request_received=self.sync_signaled)
         if select_all:self.request_all_files(seconds=8)
         self.query_file_types()
@@ -536,3 +638,368 @@ class Session:
             self.ack(kind,compact,struct.pack('<BI',0,len(result)))
             deadline=time.monotonic()+25
         return bytes(result)
+
+# Read-only experimental FileAccess detection. Wire field numbers come from
+# the published OpenGarmin GDI protocol notes and GDICore/GDIFileAccess schemas.
+def pb_varint(value):
+    if not isinstance(value,int) or not 0<=value<2**64:raise ProtocolError('bad-frame')
+    out=bytearray()
+    while value>=128:
+        out.append((value&127)|128)
+        value>>=7
+    out.append(value)
+    return bytes(out)
+
+def pb_uint(number,value):
+    return pb_varint(number<<3)+pb_varint(value)
+
+def pb_bytes(number,value):
+    return pb_varint((number<<3)|2)+pb_varint(len(value))+value
+
+def pb_one(raw,number,wire,default=None):
+    values=[v for n,w,v in protobuf_fields(raw) if n==number and w==wire]
+    if len(values)>1:raise ProtocolError('bad-frame')
+    return values[0] if values else default
+
+def probe_catalog_summary(raw):
+    """Report one bounded page of metadata; discard UUIDs and file names."""
+    status=pb_one(raw,1,0,0)
+    if status>6:raise ProtocolError('bad-frame')
+    next_page=bool(pb_one(raw,3,0,0))
+    items=[v for n,w,v in protobuf_fields(raw) if n==4 and w==2]
+    if len(items)>128:raise ProtocolError('bad-size')
+    descriptors=[]
+    names={}
+    for item in items:
+        dtype=pb_one(item,2,2,b'')
+        fmt=pb_one(dtype,1,0,0)
+        label=pb_one(dtype,2,2,b'')
+        key=pb_one(dtype,3,0)
+        subtype=None
+        if fmt==0 and re.fullmatch(rb'FIT_TYPE_[0-9]{1,3}',label):
+            subtype=int(label[9:])
+            if not 0<=subtype<=255:subtype=None
+        if fmt==0 and key is not None and label:
+            # Even a non-FIT label is remembered as unknown; a conflicting
+            # definition must never be treated as a valid activity match.
+            if key in names and names[key]!=subtype:raise ProtocolError('bad-frame')
+            names[key]=subtype
+        descriptors.append((fmt,subtype,key,bool(label)))
+    counts=Counter()
+    unknown=0
+    for fmt,subtype,key,explicit in descriptors:
+        if subtype is None and fmt==0 and not explicit:subtype=names.get(key)
+        if subtype is None:unknown+=1
+        else:counts[subtype]+=1
+    return dict(catalog_status=status,catalog_items=len(items),activity_candidates=counts[4],
+                unknown_items=unknown,more_pages=next_page,
+                catalog_types=[dict(subtype=k,count=n) for k,n in sorted(counts.items())[:32]])
+
+class FileAccessProbe(Session):
+    """Explicit, one-page capability/catalog query, NOT a modern file importer.
+
+    No MLR or transport pipe negotiation, download, account login, fake
+    authorization, file flags, remote settings changes or data writes.
+    """
+    probe_only=True
+    MAX_RESPONSE=128*1024
+
+    def __init__(self,transport,client_id,trace=lambda **kw:None):
+        super().__init__(transport,client_id,trace=trace,active_sync=True)
+        self.expected=None
+        self.reply=None
+        self.probe_id=0
+        self.partial={}
+        self.modern_config=False
+
+    def unsolicited(self,kind,payload,compact):
+        if kind==5050 and payload and len(payload)>=1+payload[0]:
+            caps=payload[1:1+payload[0]]
+            self.modern_config=bool(len(caps)>11 and caps[11]&4)
+        if kind!=GDI_RESPONSE or self.expected is None:
+            super().unsolicited(kind,payload,compact)
+            return
+        if len(payload)<14:raise ProtocolError('bad-frame')
+        ident,offset,total,length=struct.unpack_from('<HIII',payload)
+        chunk=payload[14:]
+        old=self.partial.get(ident)
+        if (total>self.MAX_RESPONSE or length!=len(chunk) or offset+length>total or
+                (total and not length) or (not old and offset) or
+                (old and (old[0]!=total or offset!=len(old[1]))) or
+                (not old and len(self.partial)>=4)):
+            self.ack(kind,compact,struct.pack('<HIBB',ident,offset,1,102))
+            raise ProtocolError('bad-frame')
+        if not old:
+            old=(total,bytearray())
+            self.partial[ident]=old
+        old[1].extend(chunk)
+        self.ack(kind,compact,struct.pack('<HIBB',ident,offset,0,0))
+        if len(old[1])==total:
+            raw=bytes(old[1])
+            self.partial.pop(ident)
+            service=pb_one(raw,self.expected[0],2)
+            if service is not None:
+                # The device may use its own GDI response ID; only accept
+                # the expected Smart service/response type while outstanding.
+                body=pb_one(service,self.expected[1],2)
+                if body is not None:self.reply=body
+
+    def exchange(self,body,expected,seconds=12):
+        self.probe_id+=1
+        ident=self.probe_id
+        self.expected=expected
+        self.reply=None
+        self.partial.clear()
+        self.response_statuses.pop(GDI_REQUEST,None)
+        self.send(GDI_REQUEST,struct.pack('<HIII',ident,0,len(body),len(body))+body)
+        self.wait_for(lambda:self.reply is not None or self.response_statuses.get(GDI_REQUEST,0)!=0,seconds)
+        result=self.reply
+        ack=self.response_statuses.get(GDI_REQUEST)
+        self.expected=None
+        self.partial.clear()
+        return result,ack
+
+    def inspect_file_access(self):
+        self.initialize(query_types=False)
+        self.trace(stage='fileaccess-capabilities')
+        result=dict(modern_config=self.modern_config,capability_response=False,file_access=False)
+        # Request the capability extension (16); no GUID or Garmin account.
+        request=pb_bytes(13,pb_bytes(8,pb_bytes(16,b'')))
+        raw,ack=self.exchange(request,(13,9))
+        result['capability_ack']=ack
+        if raw is None:
+            result['status']='capability-rejected' if ack not in (None,0) else 'capability-no-response'
+            return result
+        result.update(capability_response=True,feature_version=pb_one(raw,2,0,0),
+                      file_access=pb_one(raw,16,2) is not None)
+        if not result['file_access']:
+            result['status']='fileaccess-not-advertised'
+            return result
+        self.trace(stage='fileaccess-catalog')
+        # One page only; no guessed continuation cursor, no file reads.
+        # DataType format GDXML(0), explicit FIT activity subtype 4.
+        dtype=pb_uint(1,0)+pb_bytes(2,b'FIT_TYPE_4')
+        req=pb_uint(1,0)+pb_uint(2,0)+pb_uint(3,128)+pb_bytes(6,dtype)
+        raw,ack=self.exchange(pb_bytes(43,pb_bytes(9,req)),(43,10))
+        result['catalog_ack']=ack
+        if raw is None:
+            result['status']='catalog-rejected' if ack not in (None,0) else 'catalog-no-response'
+            return result
+        result.update(probe_catalog_summary(raw))
+        result['status']='catalog-rejected' if result['catalog_status'] else 'catalog'
+        return result
+
+# GDI FileAccess recovery (read-only), independently implemented from the
+# public GDIFileAccess.proto and Multi-Link protocol descriptions in BLE.md.
+# No remote archive flags, cut-wellness, write or sync-complete commands.
+HISTORY_TYPES=frozenset((4,20,33))
+HISTORY_PAGE=100
+HISTORY_MAX_PAGES=20
+HISTORY_MAX_ITEMS=2000
+HISTORY_MAX_FILES=128
+HISTORY_MAX_BYTES=64*1024**2
+HISTORY_FILE_LIMIT=16*1024**2
+
+def smart(service,method,body=b''):
+    return pb_bytes(service,pb_bytes(method,body))
+
+def history_page(raw,labels):
+    """Decode a bounded page, remembering shared GDXML label definitions.
+
+    UUID and transaction IDs stay in memory; no identifiers enter diagnostics.
+    """
+    status=pb_one(raw,1,0,0)
+    if status:raise FileRejected('catalog-rejected')
+    session=pb_one(raw,2,0,0); cursor=pb_one(raw,3,0,0)
+    items=[v for n,w,v in protobuf_fields(raw) if n==4 and w==2]
+    if len(items)>HISTORY_PAGE or max(session,cursor)>0xffffffff:raise ProtocolError('bad-directory')
+    for item in items:
+        dtype=pb_one(item,2,2,b'')
+        label=pb_one(dtype,2,2,b'')
+        key=pb_one(dtype,3,0,0)
+        if key and label:
+            value=label if pb_one(dtype,1,0,0)==0 else b''
+            if key in labels and labels[key]!=value:raise ProtocolError('bad-directory')
+            labels[key]=value
+    rows=[]
+    for item in items:
+        dtype=pb_one(item,2,2,b'')
+        label=pb_one(dtype,2,2,b'') or labels.get(pb_one(dtype,3,0,0),b'')
+        subtype=int(label[9:]) if pb_one(dtype,1,0,0)==0 and re.fullmatch(rb'FIT_TYPE_[0-9]{1,3}',label) else None
+        uid=pb_one(item,1,2,b'')
+        # UUID has two optional fixed64 halves; normalize so field order and
+        # omitted zero halves cannot cause duplicate downloads.
+        halves=[pb_one(uid,n,1,b'\0'*8) for n in (1,2)]
+        identity=b''.join(halves)
+        tx=pb_one(item,5,0,0)
+        size=pb_one(item,3,0,0)
+        if tx>0xffffffff:raise ProtocolError('bad-directory')
+        # Reconstruct only fields necessary for a READ. Do not echo flags.
+        ref=pb_bytes(1,b'\x09'+halves[0]+b'\x11'+halves[1])+pb_bytes(2,dtype)+pb_uint(3,size)+pb_uint(5,tx)
+        rows.append(dict(uid=identity if any(identity) else None,subtype=subtype,size=size,tx=tx,ref=ref,labelkey=pb_one(dtype,3,0,0),explicit=bool(pb_one(dtype,2,2,b'')),format=pb_one(dtype,1,0,0)))
+    return session,cursor,rows
+
+class HistorySession(FileAccessProbe):
+    """Separate, explicit modern GDI session; legacy sync stays unchanged."""
+    def __init__(self,transport,client_id,trace=lambda **kw:None):
+        super().__init__(transport,client_id,trace)
+        self.ready_notification=False
+        self.incoming={}
+        self.transfer_status={}
+        self.deadline=time.monotonic()+480
+
+    def unsolicited(self,kind,payload,compact):
+        if kind==5050:
+            if not payload or len(payload)!=payload[0]+1:raise ProtocolError('bad-frame')
+            caps=payload[1:]
+            self.modern_config=bool(len(caps)>11 and caps[11]&4)
+            self.ack(kind,compact)
+            if not self.configuration:
+                # Advertise only the existing read-only legacy subset and the
+                # FileAccess bit when the peer explicitly advertises it.
+                chosen=bytearray(12 if self.modern_config else 1)
+                chosen[0]=0x29
+                if self.modern_config:chosen[11]=4
+                self.send(5050,bytes([len(chosen)])+chosen)
+                self.configuration=True
+            self.trace(modern_protocol=self.modern_config)
+            return
+        if kind==5057:
+            if len(payload)<2:raise ProtocolError('bad-frame')
+            core=pb_one(payload[2:],13,2,b'')
+            if pb_one(core,14,2) is not None:
+                self.ready_notification=True
+                self.trace(connection_ready=True)
+            return
+        if kind not in (GDI_REQUEST,GDI_RESPONSE):
+            return super().unsolicited(kind,payload,compact)
+        if len(payload)<14:
+            if kind==GDI_REQUEST and len(payload)>=2:
+                if int.from_bytes(payload[:2],'little')==self.probe_id and self.expected:
+                    raise ProtocolError('download-rejected')
+                self.unsupported(kind,compact)
+                return
+            raise ProtocolError('bad-frame')
+        ident,offset,total,length=struct.unpack_from('<HIII',payload)
+        chunk=payload[14:]
+        key=(kind,ident)
+        old=self.incoming.get(key)
+        if (total>self.MAX_RESPONSE or length!=len(chunk) or offset+length>total or
+            (total and not length) or (old is None and (offset or len(self.incoming)>=8)) or
+            (old is not None and (old[0]!=total or offset!=len(old[1])))):
+            self.ack(kind,compact,struct.pack('<HIBB',ident,offset,1,102))
+            raise ProtocolError('bad-frame')
+        if old is None:
+            old=(total,bytearray())
+            self.incoming[key]=old
+        old[1].extend(chunk)
+        self.ack(kind,compact,struct.pack('<HIBB',ident,offset,0,0))
+        if len(old[1])!=total:return
+        raw=bytes(old[1]);del self.incoming[key]
+        if self.handle_gdi(kind,ident,raw):return
+        if self.expected:
+            service=pb_one(raw,self.expected[0],2)
+            if service is not None:
+                body=pb_one(service,self.expected[1],2)
+                if body is not None:
+                    self.reply=body
+                    return
+        core=pb_one(raw,13,2,b'')
+        if pb_one(core,14,2) is not None:
+            self.ready_notification=True
+            self.trace(connection_ready=True)
+            return
+        file=pb_one(raw,43,2,b'')
+        status=pb_one(file,20,2)
+        if status is not None:
+            handle=pb_one(status,2,0)
+            failed=pb_one(status,3,0) is not None or bool(pb_one(status,6,0,0))
+            if handle is not None:
+                if len(self.transfer_status)>=128:self.transfer_status.clear()
+                self.transfer_status[handle]=failed
+            if kind==GDI_REQUEST:
+                body=smart(43,21)
+                self.send(GDI_RESPONSE,struct.pack('<HIII',ident,0,len(body),len(body))+body)
+        # No invented user/account, settings, location or notification replies.
+
+    def handle_gdi(self,kind,ident,raw):
+        return False
+
+    def exchange(self,body,expected,seconds=12):
+        if time.monotonic()>=self.deadline:raise ProtocolError('timeout')
+        return super().exchange(body,expected,min(seconds,max(.1,self.deadline-time.monotonic())))
+
+    def enable(self):
+        self.initialize(query_types=False)
+        # Distinguish phone-initiated request IDs from common watch IDs.
+        self.probe_id=0x07ff
+        self.trace(stage='fileaccess-capabilities')
+        raw,ack=self.exchange(smart(13,8,pb_uint(2,1)+pb_bytes(16,b'')),(13,9))
+        if raw is None:return 'capability-rejected' if ack not in (None,0) else 'capability-no-response'
+        return 'advertised' if pb_one(raw,16,2) is not None else 'fileaccess-not-advertised'
+
+    def catalog(self,subtype):
+        cursor=session=0
+        labels={}
+        all_rows={}
+        complete=False
+        pages=0
+        for _ in range(HISTORY_MAX_PAGES):
+            self.trace(stage='history-catalog')
+            req=pb_uint(1,session)+pb_uint(2,cursor)+pb_uint(3,HISTORY_PAGE)
+            if subtype is not None:req+=pb_bytes(6,pb_uint(1,0)+pb_bytes(2,('FIT_TYPE_%d'%subtype).encode()))
+            raw,ack=self.exchange(smart(43,9,req),(43,10))
+            if raw is None:raise ProtocolError('catalog-rejected' if ack not in (None,0) else 'catalog-no-response')
+            next_session,next_cursor,rows=history_page(raw,labels)
+            pages+=1
+            if session and next_session and next_session!=session:raise ProtocolError('bad-directory')
+            session=next_session or session
+            for row in rows:
+                # Never infer a file type from a filter alone.
+                if row['uid'] is None:continue
+                previous=all_rows.get(row['uid'])
+                if previous and (previous['size'],previous['subtype'])!=(row['size'],row['subtype']):
+                    if previous['size']!=row['size'] or (previous['subtype'] is not None and row['subtype'] is not None):raise ProtocolError('bad-directory')
+                    if row['subtype'] is None:continue
+                all_rows[row['uid']]=row
+            if not next_cursor and len(rows)<HISTORY_PAGE:
+                complete=True;break
+            # Some watches return zero next_transaction_id even on full
+            # pages. Continue via the largest item transaction id instead.
+            candidate=next_cursor or max((r['tx'] for r in rows),default=0)
+            if candidate<=cursor:break
+            cursor=candidate
+        for row in all_rows.values():
+            if row['subtype'] is None and not row['explicit'] and row['format']==0:
+                label=labels.get(row['labelkey'],b'')
+                if re.fullmatch(rb'FIT_TYPE_[0-9]{1,3}',label):row['subtype']=int(label[9:])
+        return list(all_rows.values()),pages,complete
+
+    def feed_pipe_gfdi(self,chunk):
+        for msg in self.decoder.feed(chunk):self.unsolicited(*msg)
+
+    def pull(self,item):
+        size=item['size']
+        if not 0<size<=HISTORY_FILE_LIMIT:raise FileRejected('bad-size')
+        if not getattr(self.transport,'multilink',False):raise ProtocolError('unsupported-protocol')
+        subtype=item['subtype']
+        if subtype not in HISTORY_TYPES:raise FileRejected('unsupported')
+        ref=item['ref']
+        dtype=pb_bytes(2,('FIT_TYPE_%d'%subtype).encode())
+        ref=pb_bytes(1,pb_one(ref,1,2))+pb_bytes(2,dtype)+pb_uint(3,size)+pb_uint(5,item['tx'])
+        req=pb_bytes(1,ref)+pb_uint(2,30)+pb_uint(3,0)+pb_uint(4,0)+pb_uint(5,15)
+        self.transfer_status.clear()
+        self.trace(stage='history-pull')
+        raw,ack=self.exchange(smart(43,1,req),(43,2),20)
+        if raw is None:raise ProtocolError('download-rejected' if ack not in (None,0) else 'timeout')
+        if pb_one(raw,1,0,0):raise FileRejected('download-rejected')
+        handle=pb_one(raw,3,0)
+        window=pb_one(raw,7,0,0)
+        if pb_one(raw,2,0,0)!=0 or handle is None or handle>0xffffffff or window not in (0,*range(9,16)):
+            raise ProtocolError('unsupported-protocol')
+        self.trace(stage='history-pipe')
+        data=self.transport.read_pipe(handle,size,window,self.feed_pipe_gfdi,min(self.deadline,time.monotonic()+120))
+        # Watch may report a failed transfer just after closing the pipe.
+        self.wait_for(lambda:handle in self.transfer_status,1)
+        if self.transfer_status.pop(handle,False):raise FileRejected('bad-transfer')
+        return data

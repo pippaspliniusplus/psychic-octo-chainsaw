@@ -148,3 +148,40 @@ def parse(data: bytes) -> GarminDevice:
                     dev.iq_app_space = int(child.text)
     return dev
 
+
+
+def capability_summary(data):
+    """Bounded, redacted GarminDevice XML capabilities; not proof of file availability."""
+    import re
+    import xml.etree.ElementTree as ET
+    if not isinstance(data,bytes) or not 0<len(data)<=512*1024:raise ValueError('invalid')
+    try:
+        raw=data.decode('utf-8-sig')
+        if '<!DOCTYPE' in raw.upper() or '<!ENTITY' in raw.upper():raise ValueError('invalid')
+        root=ET.fromstring(raw)
+    except (UnicodeError,ET.ParseError) as exc:raise ValueError('invalid') from exc
+    def tag(e):return e.tag.rsplit('}',1)[-1]
+    if tag(root)!='Device':raise ValueError('invalid')
+    names=set();folders=set();count=0
+    known={'fitnesshistory':'FitnessHistory','activity_gcpd':'ACTIVITY_GCPD',
+           'activity':'Activity','activitysummary':'ActivitySummary'}
+    paths={'activity':'Activity','activities':'Activities','summary':'Summary',
+           'history':'History','monitor':'Monitor','metrics':'Metrics','scorcrds':'SCORCRDS','chnglog':'CHNGLOG'}
+    for node in root.iter():
+        count+=1
+        if count>12000:raise ValueError('invalid')
+        if tag(node)!='DataType':continue
+        for child in node:
+            if tag(child)=='Name':
+                name=(child.text or '').strip()
+                match=re.fullmatch(r'FIT_TYPE_(\d{1,3})',name,re.I)
+                if match and int(match[1])<=255:names.add('FIT_TYPE_'+str(int(match[1])))
+                elif name.casefold() in known:names.add(known[name.casefold()])
+        for location in node.iter():
+            if tag(location)=='Path':
+                for part in (location.text or '').replace(chr(92),'/').split('/'):
+                    if part.casefold() in paths:folders.add(paths[part.casefold()])
+    return dict(status='valid',data_types=sorted(names),folders=sorted(folders),
+                activity_declared=bool(names & {'Activity','FIT_TYPE_4','ACTIVITY_GCPD','FitnessHistory'}),
+                summary_declared=bool(names & {'ActivitySummary','FIT_TYPE_20','FIT_TYPE_33'}),
+                fitness_history_declared='FitnessHistory' in names)

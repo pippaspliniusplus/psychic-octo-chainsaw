@@ -135,8 +135,7 @@ class FitnessTests(unittest.TestCase):
         self.assertEqual(mobile.daily_health('2026-03-04')['fitness'][0]['measured']['latest'],44)
 
     def test_no_reading_in_unrelated_metrics(self):
-        with self.assertRaisesRegex(ValueError,'unsupported'):
-            oecommon.validate(dated_fit(44,stamp('2026-01-01'),msg(79,[(1,2,u8(36))])))
+        self.assertEqual(oecommon.validate(dated_fit(44,stamp('2026-01-01'),msg(79,[(1,2,u8(36))]))),'metrics')
 
 if __name__=='__main__':
     unittest.main()

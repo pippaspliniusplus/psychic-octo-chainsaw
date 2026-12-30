@@ -18,8 +18,36 @@ FP=c.POINTER(File)
 File._fields_=[('id',U),('parent',U),('store',U),('name',S),('size',L),('time',c.c_long),('kind',U),('next',FP)]
 Entry=namedtuple('Entry','name size ref store modified',defaults=('',0))
 
+def mtp_groups(children,sid,parent,recover=False):
+    """Bounded traversal under the identified Garmin MTP folder."""
+    from fitpaths import FOLDERS,HISTORY,MAX_DIRS,MAX_DEPTH,MAX_ENTRIES
+    allowed={name.casefold() for name in FOLDERS}
+    visited={parent,0xffffffff}
+    examined=0
+    def walk(node,store,depth,only_known=False):
+        nonlocal examined
+        if depth>MAX_DEPTH or len(visited)>MAX_DIRS:raise RuntimeError('scan-limit')
+        contents=children(sid,node)
+        examined+=len(contents)
+        if examined>MAX_ENTRIES:raise RuntimeError('scan-limit')
+        yield [Entry(name,size,ident,store,mtime) for name,ident,size,kind,mtime in contents if kind!=0]
+        for name,ident,_,kind,_ in contents:
+            if kind!=0 or (not recover and (store.rsplit('/',1)[-1].casefold() not in HISTORY or name.casefold() not in HISTORY)):continue
+            if ident in visited:raise RuntimeError('ambiguous')
+            visited.add(ident)
+            yield from walk(ident,store+'/'+name,depth+1)
+    if recover:
+        yield from walk(parent,str(sid)+'/Garmin',0)
+    else:
+        for folder,i,_,kind,_ in children(sid,parent):
+            if kind==0 and folder.casefold() in allowed:
+                if i in visited:raise RuntimeError('ambiguous')
+                visited.add(i)
+                yield from walk(i,str(sid)+'/'+folder,1)
+
+
 @contextmanager
-def connect(bus,addr,metadata=None):
+def connect(bus,addr,metadata=None,recover=False):
     if c.sizeof(P)!=8:
         raise RuntimeError("direct-64bit")
     try:
@@ -82,10 +110,7 @@ def connect(bus,addr,metadata=None):
                              if kind==0 and name.lower()=='garmin'),None)
                 if parent is None:
                     continue
-                for folder,i,_,kind,_ in children(sid,parent):
-                    if kind==0 and folder.lower() in ('activity','activities','hsa','monitor','monitoring','sleep','hrvstatus','metrics'):
-                        store=str(sid)+('' if folder.lower()=='activity' else '/'+folder)
-                        yield [Entry(name,size,ident,store,mtime) for name,ident,size,kind,mtime in children(sid,i) if kind!=0]
+                yield from mtp_groups(children,sid,parent,recover)
         def fetch(entry,out):
             if download(dev,entry.ref,out.fileno(),None,None):
                 raise OSError("MTP transfer failed")

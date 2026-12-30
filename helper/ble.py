@@ -13,15 +13,20 @@ import tempfile
 import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from oecommon import DATA,LIMIT,database,digest,get,put,read,validate,import_target,device_group,fit_sync_device
-from gfdi import Session,ProtocolError,FileRejected,watch_catalog,WATCH_WELLNESS_TYPES,MAX_DIRECTORY,GARMIN_EPOCH
-from bluez import BlueZ,error_name
+from oecommon import DATA,LIMIT,database,digest,get,put,read,validate,import_target,device_group,fit_sync_device,fit_metadata,import_folders
+from gfdi import HistorySession,HISTORY_TYPES,HISTORY_MAX_FILES,HISTORY_MAX_BYTES,HISTORY_MAX_ITEMS,Session,FileAccessProbe,ProtocolError,FileRejected,watch_catalog,WATCH_WELLNESS_TYPES,WATCH_ACTIVITY_TYPES,WATCH_INSPECT_TYPES,WATCH_AUX_TYPES,MAX_DIRECTORY,GARMIN_EPOCH
+from bluez import BlueZ,error_name,connect_error_reason
+from diagnostics import Findings,UniquePayloads
 import gpx
 import gpx_ble
+import fit
+import explore_summary
+from exploresync import ExploreSession
+from xmldevice import capability_summary
 
 INBOX=DATA/'inbox'
 BUSY=set(gpx.BLE_BUSY)
-HELPER_BUILD="0.35.0"
+HELPER_BUILD="0.43.0"
 AUTO_PERIOD=15*60
 RECENT_WELLNESS=3*24*60*60
 
@@ -72,21 +77,20 @@ def client_id():
             put(db,'ble_client',value)
         return value
 
-def transfer_source(entry,subtype):
+def transfer_source(entry,subtype,session_scope=None):
     index,number,_,_=entry
-    return f'ble/{subtype}/{index}/{number}'
+    prefix=f'ble/{session_scope}' if session_scope else 'ble'
+    return f'{prefix}/{subtype}/{index}/{number}'
 
 def compatible_kind(subtype,kind):
+    if subtype==44:return kind in ('wellness','metrics')
+    if subtype in WATCH_AUX_TYPES or subtype in WATCH_INSPECT_TYPES:return kind=='auxiliary'
     if subtype in WATCH_WELLNESS_TYPES:return kind=='wellness'
     if subtype==70:return kind=='snapshot'
     if subtype==14:return kind=='bpm'
-    return subtype==4 and kind in ('activity','snapshot')
+    return subtype in WATCH_ACTIVITY_TYPES and kind in ('activity','snapshot')
 
-def persist(raw,key,entry,force=False,subtype=4):
-    index,number,size,stamp=entry
-    if len(raw)!=size or not 0<size<=LIMIT:
-        raise ValueError('size')
-    kind=validate(raw)
+def save_payload(raw,kind):
     checksum=digest(raw)
     target=import_target(INBOX,checksum,kind)
     with tempfile.NamedTemporaryFile(dir=DATA,prefix='.ble-part-') as f:
@@ -100,8 +104,16 @@ def persist(raw,key,entry,force=False,subtype=4):
             if digest(read(target))!=checksum:
                 raise ValueError('damaged')
             added=False
+    return added,checksum
+
+def persist(raw,key,entry,force=False,subtype=4,session_scope=None):
+    index,number,size,stamp=entry
+    if len(raw)!=size or not 0<size<=LIMIT:
+        raise ValueError('size')
+    kind=validate(raw)
+    added,checksum=save_payload(raw,kind)
     with database() as db:
-        source=transfer_source(entry,subtype)
+        source=transfer_source(entry,subtype,session_scope)
         previous=db.execute('SELECT signature,digest FROM transfers WHERE device=? AND source=?',(key,source)).fetchone()
         if subtype in WATCH_WELLNESS_TYPES and kind=='wellness' and stamp and previous and previous[0].rsplit(':',1)[-1]==str(stamp) and previous[1]!=checksum:
             # True revisions of the same logical file take precedence on
@@ -112,7 +124,7 @@ def persist(raw,key,entry,force=False,subtype=4):
         put(db,'revision',str(time.time_ns()))
     return added,kind
 
-def existing(key,entry,subtype=4):
+def existing(key,entry,subtype=4,session_scope=None,with_digest=False):
     index,number,size,stamp=entry
     if not stamp:
         return False
@@ -122,46 +134,68 @@ def existing(key,entry,subtype=4):
         return False
     with database() as db:
         hit=db.execute('SELECT digest FROM transfers WHERE device=? AND source=? AND signature=?',
-                       (key,transfer_source(entry,subtype),f'{size}:{stamp}')).fetchone()
+                       (key,transfer_source(entry,subtype,session_scope),f'{size}:{stamp}')).fetchone()
         # Reuse pre-0.33 activity checkpoints only after checking the actual
         # payload classification. Re-read old health checkpoints once.
-        if not hit and subtype==4:
+        if not hit and subtype==4 and not session_scope:
             hit=db.execute('SELECT digest FROM transfers WHERE device=? AND source=? AND signature=?',
                            (key,f'ble/{index}/{number}',f'{size}:{stamp}')).fetchone()
     if not hit:
         return False
     # Verify an already transferred file in either supported inbox.
-    for folder in (INBOX,INBOX/'BloodPressure'):
+    for folder in import_folders(INBOX):
         if folder.is_symlink() or INBOX.is_symlink(): continue
         try:
             path=folder/(hit[0]+'.fit')
             raw=read(path)
             if digest(raw)!=hit[0]: continue
-            with database() as db:
-                cached=db.execute('SELECT result FROM cache WHERE path=?',(str(path.absolute()),)).fetchone()
-            if cached:
-                import json
-                row=json.loads(cached[0])
-                if row.get('id')==hit[0] and compatible_kind(subtype,row.get('kind')):
-                    return row['kind']
             kind=validate(raw)
-            return kind if compatible_kind(subtype,kind) else False
+            return ((kind,hit[0]) if with_digest else kind) if compatible_kind(subtype,kind) else False
         except (OSError,ValueError):
             continue
     return False
 
-def run_sync(bluez,key,device,force,recovery=False,standard=False):
-    counters=dict(added=0,skipped=0,failed=0,total=0,count=0,activity_files=0,wellness_files=0,snapshot_files=0,catalog_types=[],catalog_read=False,catalog_attempts=[],helper_build=HELPER_BUILD,activities_added=0,snapshots_added=0,snapshots_known=0,wellness_added=0,wellness_known=0,bpm_added=0,bpm_known=0)
-    issues=[]
+def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,legacy_history=False,activity_test=False,activity_link=False):
+    focused=legacy_history or activity_test or activity_link
+    counters=dict(added=0,skipped=0,failed=0,total=0,count=0,activity_files=0,wellness_files=0,snapshot_files=0,catalog_types=[],catalog_read=False,catalog_attempts=[],helper_build=HELPER_BUILD,activities_added=0,activities_known=0,snapshots_added=0,snapshots_known=0,wellness_added=0,wellness_known=0,bpm_added=0,bpm_known=0,metrics_added=0,metrics_known=0,auxiliary_added=0,auxiliary_known=0,ignored=0,unrecognized=0,connection_attempts=[],link_retries=0)
+    findings=Findings()
+    unique=UniquePayloads()
     diagnostics={}
+    legacy_bytes=0
     group=device.get('group') or device_group(device.get('model_name') or device.get('name'),device.get('gps',False))
     model=device.get('name','Garmin')
     active_first=group=='watch' and not standard and (recovery or prefer_active_watch(device))
-    counters['preferred_session']='active' if active_first else 'standard'
+    dual_catalog=prefer_active_watch(device)
+    counters['preferred_session']='activity-link' if activity_link else 'activity-test' if activity_test else 'gdi-first' if legacy_history else 'active' if active_first else 'standard'
+    counters['dual_catalog']=bool(dual_catalog and active_first)
+    # A user-initiated historical sync checks all directory views even if
+    # pending health files are complete. Automatic sync keeps its old cadence.
+    history_scan=group=='watch' and (force or (manual and dual_catalog))
+    inspect_extra=bool(force and dual_catalog and group=='watch' and not focused)
+    counters['recovery_scan']=inspect_extra
+    counters['inspected_extra']=0
+    counters['inspection_limited']=0
+    counters['activity_candidates']=[]
+    counters['inspection_error']=None
+    counters['sync_signals']=[]
+    counters['device_xml']={}
+    activity_dates={}
+    started=time.time()
+    session_name='active'
+    inspection_bytes=0
+    class InspectionInterrupted(Exception):pass
+    # Active and ordinary sessions can reuse the same directory index and
+    # file metadata for different activity payloads. Scope only activity
+    # checkpoints for the tested model; health checkpoints remain unchanged.
+    def scope(subtype,active):
+        if focused and subtype in WATCH_ACTIVITY_TYPES:return session_name
+        return ('active' if active else 'standard') if dual_catalog and subtype in WATCH_ACTIVITY_TYPES else None
     last_beat=0
     def trace(**values):
+        if 'sync_signal_decoded' in values and len(counters['sync_signals'])<48:
+            counters['sync_signals'].append(dict(session=session_name,**{k:v for k,v in values.items() if k.startswith('sync_signal_') or k in ('sync_activity_requested','sync_summary_requested')}))
         # Keep bounded stage/status metadata only, not identifiers or FIT bytes.
-        fields={k:v for k,v in values.items() if k in ('stage','transport','registration_status','protocol_version','connect_reply','connect_reason','sync_ready_status','sync_request_received','gdi_request_status','gdi_sync_status','time_request_answered','directory_filter_status','file_types_status','file_types_count','file_type_entries')}
+        fields={k:v for k,v in values.items() if k in ('stage','transport','registration_status','protocol_version','connect_reply','connect_reason','sync_ready_status','sync_request_received','gdi_request_status','gdi_sync_status','time_request_answered','directory_filter_status','file_types_status','file_types_count','file_type_entries','file_types_decoded','file_types_bytes','file_types_parsed','file_types_remaining','received_message_ids','unsupported_message_ids','foreground_status','link_connected','services_resolved','scan_state','scan_target_seen','scan_reason','scan_error','connection_elapsed','connection_property_error')}
         changed={k:v for k,v in fields.items() if diagnostics.get(k)!=v}
         if changed:
             diagnostics.update(changed)
@@ -177,9 +211,10 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
     seen=set()
     seen_fit=set()
     last_directory_error=None
-    def aggregate_catalog(raw,attempt):
-        entries,by_type=watch_catalog(raw)
-        counters['catalog_read']=True
+    def aggregate_catalog(raw,attempt,active):
+        nonlocal inspection_bytes,legacy_bytes
+        entries,by_type=watch_catalog(raw,inspect_extra and attempt['filter']==0)
+        if attempt.get('filter')!='announced':counters['catalog_read']=True
         types=Counter()
         reserved=0
         # Report actual byte length and all type pairs, even if none are FIT.
@@ -191,25 +226,42 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
                 continue
             types[(datatype,subtype)]+=1
             if datatype==128:
-                token=(subtype,index,number,size,stamp)
+                token=(scope(subtype,active),subtype,index,number,size,stamp)
                 if token not in seen_fit:
                     seen_fit.add(token)
                     row=stats.setdefault(subtype,dict(subtype=subtype,available=0,selected=0,added=0,known=0,failed=0))
                     row['available']+=1
-        attempt.update(bytes=len(raw),records=len(raw)//16,reserved=reserved,entries=sum(types.values()),fit=sum(by_type.values()),supported=len(entries),
+        attempt.update(bytes=len(raw),records=len(raw)//16,reserved=reserved,entries=sum(types.values()),fit=sum(by_type.values()),supported=len(entries),activity_entries=sum(by_type.get(t,0) for t in WATCH_ACTIVITY_TYPES),
                        types=[dict(type=t,subtype=u,count=n) for (t,u),n in sorted(types.items())[:32]],type_count=len(types))
         # Indexes are tied to the current catalog. Download before changing
         # its filter. Avoid retrying identical references in later catalogs.
         selected=[]
         for subtype,flags,entry in entries:
-            token=(subtype,entry,flags & 4)
+            if focused and subtype not in WATCH_ACTIVITY_TYPES:continue
+            if focused and (counters['total']+len(selected)>=HISTORY_MAX_FILES or legacy_bytes+entry[2]>HISTORY_MAX_BYTES):
+                counters['inspection_limited']+=1
+                continue
+            token=(scope(subtype,active),subtype,entry,flags & 4)
+            # For an explicit recovery, do not assume unchanged activity
+            # metadata across different directory selectors means identical bytes.
+            if (inspect_extra or focused) and subtype in WATCH_ACTIVITY_TYPES:
+                token+=(attempt['filter'],attempt.get('transport'),attempt.get('connection_mode'))
             if token in seen:continue
             seen.add(token)
+            if subtype in WATCH_INSPECT_TYPES:
+                # Read only a bounded set during an explicit verify. These
+                # categories may be backup or proprietary monitoring files.
+                if counters['inspected_extra']>=32 or inspection_bytes+entry[2]>32*1024**2:
+                    counters['inspection_limited']+=1
+                    continue
+                counters['inspected_extra']+=1
+                inspection_bytes+=entry[2]
             stats[subtype]['selected']+=1
             selected.append((subtype,flags,entry))
+            if focused:legacy_bytes+=entry[2]
         counters['catalog_types']=[stats[k] for k in sorted(stats)[:64]]
         counters['total']+=len(selected)
-        counters['activity_files']=stats.get(4,{}).get('available',0)
+        counters['activity_files']=sum(stats.get(t,{}).get('available',0) for t in WATCH_ACTIVITY_TYPES)
         counters['wellness_files']=sum(stats.get(k,{}).get('available',0) for k in WATCH_WELLNESS_TYPES)
         counters['snapshot_files']=stats.get(70,{}).get('available',0)
         return selected
@@ -224,16 +276,34 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
         return (imported(49) and any(imported(k) for k in (15,28,32,44,68)) and
                 counters['snapshots_added']+counters['snapshots_known']>0)
 
-    def run_session(active,selectors):
-        nonlocal last_directory_error
+    def session_once(active,selectors,complement=False,scan_watch=False,mode_override=None,startup=None):
+        nonlocal last_directory_error,session_name
+        session_name=startup or ('gdi-first' if legacy_history else 'active' if active else 'standard')
         trace(stage='connecting')
         report('connecting')
-        with bluez.connect(device,tick,trace=trace) as transport:
+        with bluez.connect(device,tick,trace=trace,**({'scan_watch':True} if scan_watch else {}),**({'mode':mode_override} if mode_override else {})) as transport:
             cid=client_id()
             transport.register(cid)
             report('reading')
             session=Session(transport,cid,trace=trace,active_sync=active)
-            if active:
+            def drain_announcements():
+                # Process individually: an index can be reused with new metadata.
+                while session.announcements:
+                    row=session.announcements.pop(0)
+                    attempt=dict(session=session_name,filter='announced')
+                    entries=aggregate_catalog(row,attempt,active)
+                    import_entries(session,entries,active)
+                counters['announcement_counts']=dict(session.announcement_counts)
+            if activity_link:
+                session.activity_link_initialize()
+                drain_announcements()
+            elif startup=='watch-initiated':
+                if not session.watch_initiated_initialize():
+                    trace(stage='watch-sync-not-seen')
+                    return
+            elif legacy_history:
+                session.legacy_history_initialize()
+            elif active:
                 # GPSMAP keeps the old initialization order. For watches
                 # explicitly select the directory only after initialization.
                 session.active_initialize(require_types=False,select_all=False)
@@ -242,13 +312,23 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
             for position,mode in enumerate(selectors):
                 # Stop when actual supported health content is present
                 # (not merely when an activity directory entry exists).
-                if position and has_health():break
-                attempt=dict(session='active' if active else 'standard',filter=mode,status=None,transport=diagnostics.get('transport',''),protocol=diagnostics.get('protocol_version'))
+                if position and has_health() and not history_scan:
+                    # Even complete health data do not establish that the
+                    # pending view exposes every recorded activity.
+                    if dual_catalog and active:
+                        if mode!=0 and (counters['activities_added']+counters['activities_known']):continue
+                    else:break
+                attempt=dict(session=session_name,filter=mode,status=None,transport=diagnostics.get('transport',''),protocol=diagnostics.get('protocol_version'))
+                if focused:attempt['connection_mode']=mode_override or 'auto'
                 if active:attempt.update(sync_signaled=session.sync_signaled,gdi_status=session.gdi_status)
+                if complement:attempt['purpose']='activity-check'
                 counters['catalog_attempts'].append(attempt)
                 report('reading')
                 if mode is not None:
                     attempt['status']=session.request_directory_filter(mode)
+                if focused:session.query_view_types()
+                if session.file_types is not None:
+                    attempt.update({k:v for k,v in session.file_types.items() if k.startswith('file_type')})
                 trace(stage='directory-download')
                 report('reading')
                 try:
@@ -259,15 +339,86 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
                     attempt['error']=last_directory_error
                     report('reading')
                     continue
-                entries=aggregate_catalog(raw,attempt)
+                trace(stage='directory-download')
+                entries=aggregate_catalog(raw,attempt,active)
                 if session.file_types is not None:
+                    attempt.update({k:v for k,v in session.file_types.items() if k.startswith('file_type')})
                     attempt['advertised_count']=session.file_types.get('file_types_count')
                     attempt['advertised_status']=session.file_types.get('file_types_status')
+                # Save bounded numeric synchronization flags per directory.
+                if getattr(session,'sync_signals',None):
+                    attempt['sync_signals']=list(session.sync_signals)
                 # Record the directory response even if its length is zero.
                 report('reading')
-                import_entries(session,entries)
+                before=(counters['activities_added'],counters['activities_known'])
+                try:
+                    import_entries(session,entries,active)
+                except InspectionInterrupted:
+                    # Optional diagnostic read broke the stream. Close this
+                    # connection rather than consuming stale chunks; the
+                    # next ordinary catalog session remains independent.
+                    attempt['inspection_error']=counters['inspection_error']
+                    break
+                if activity_link:drain_announcements()
+                attempt.update(activities_added=counters['activities_added']-before[0],activities_known=counters['activities_known']-before[1])
+                report('reading')
+            if activity_link:
+                drain_announcements()
+                trace(stage='activity-link-wait')
+                deadline=time.monotonic()+60
+                while time.monotonic()<deadline and counters['activities_added']==0:
+                    if session.wait_for(lambda:bool(session.announcements),min(5,max(0,deadline-time.monotonic()))):
+                        drain_announcements()
+                    tick()
+                counters['announcement_counts']=dict(session.announcement_counts)
+            if activity_test and startup!='watch-initiated':
+                # Published reserved read-only Device XML index, not an activity.
+                trace(stage='device-xml-read')
+                try:
+                    counters['device_xml']=capability_summary(session.download(0xfffd,512*1024))
+                except (FileRejected,ProtocolError,ValueError) as exc:
+                    counters['device_xml']=dict(status='invalid' if isinstance(exc,ValueError) else str(exc))
+                    if str(exc)=='authentication':raise
+                report('reading')
 
-    def import_entries(session,entries):
+    def run_session(active,selectors,complement=False):
+        for attempt in (1,2):
+            # Avoid a stale stage or reason being mistaken for this attempt.
+            trace(stage='connecting',connect_reply='',connect_reason='',link_connected=None,services_resolved=None,scan_state='')
+            start=len(counters['catalog_attempts'])
+            try:
+                session_once(active,selectors,complement,scan_watch=attempt==2)
+            except Exception as exc:
+                name=error_name(exc)
+                code=str(exc) if isinstance(exc,ProtocolError) else name
+                reason=connect_error_reason(exc)
+                stage=diagnostics.get('stage','')
+                counters['connection_attempts'].append(dict(session='active' if active else 'standard',attempt=attempt,error=code,dbus_error=name,**{k:diagnostics[k] for k in ('stage','connect_reason','connect_reply','scan_state','link_connected','services_resolved') if k in diagnostics}))
+                # Never retry pairing/authentication, permission errors, or a
+                # session which has begun reading files. A failed BLE link is
+                # retried once, with LE discovery for this bonded watch.
+                transient=code in ('link-timeout','link-properties-timeout','service-timeout','link-lost') or (
+                    name=='org.bluez.Error.Failed' and reason in (
+                        '','unclassified','le-connection-abort-by-local','le-connection-abort-by-remote',
+                        'le-connection-failed','connection-failed-to-establish','connection-timed-out',
+                        'connection-reset-by-peer','local-connection-abort','io-error'))
+                pre_catalog=len(counters['catalog_attempts'])==start
+                link_stage=stage.startswith(('link-','bond-','services-')) or stage=='connecting'
+                if attempt==1 and dual_catalog and pre_catalog and link_stage and transient:
+                    counters['link_retries']+=1
+                    trace(stage='link-retry')
+                    report('connecting')
+                    # Service owns and closes its failed connection before retry.
+                    until=time.monotonic()+1.5
+                    while time.monotonic()<until:
+                        tick();time.sleep(.15)
+                    continue
+                raise
+            else:
+                counters['connection_attempts'].append(dict(session='active' if active else 'standard',attempt=attempt,stage=diagnostics.get('stage',''),scan_state=diagnostics.get('scan_state','')))
+                return
+
+    def import_entries(session,entries,active):
         if not entries:return
         trace(stage='file-download')
         report('importing')
@@ -275,16 +426,21 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
             tick()
             index,number,size,stamp=entry
             summary=stats[subtype]
+            session_scope=scope(subtype,active)
             issue_label=f'FIT #{index}'
-            def failed(code):
-                counters['failed']+=1
-                summary['failed']+=1
-                if len(issues)<100:issues.append(dict(file=issue_label,code=code))
+            def failed(code,raw=None):
+                issue=dict(file=issue_label,code=code,catalog_type=subtype,session=session_name)
+                if raw is not None:issue.update(fit_metadata(raw))
+                state=findings.record(issue)
+                counters[state]+=1
+                summary[state]=summary.get(state,0)+1
             if not 0<size<=LIMIT:
                 failed('size')
             elif flags&0x04:
                 failed('file-encrypted')
-            elif not force and not (recovery and subtype in WATCH_WELLNESS_TYPES|{70}) and (known:=existing(key,entry,subtype)):
+            elif not force and not (recovery and subtype in WATCH_WELLNESS_TYPES|{70}) and not (session_scope and (manual or recovery)) and (cached:=existing(key,entry,subtype,session_scope,with_digest=True)):
+                known,checksum=cached
+                unique.add(checksum,known,False)
                 counters['skipped']+=1
                 summary['known']+=1
                 if known=='snapshot':
@@ -293,6 +449,10 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
                     counters['wellness_known']+=1
                 elif known=='bpm':
                     counters['bpm_known']+=1
+                elif known=='activity':
+                    counters['activities_known']+=1
+                elif known in ('metrics','auxiliary'):
+                    counters[known+'_known']+=1
             else:
                 if shutil.disk_usage(DATA).free<LIMIT+64*1024**2:
                     raise ProtocolError('storage')
@@ -309,45 +469,104 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
                     counters['count']+=1
                     report('importing')
                     continue
+                except ProtocolError as exc:
+                    if subtype not in WATCH_INSPECT_TYPES or str(exc)=='authentication':
+                        raise
+                    failed(str(exc))
+                    counters['count']+=1
+                    counters['inspection_error']=str(exc)
+                    report('importing')
+                    raise InspectionInterrupted from exc
                 try:
                     actual=(index,number,len(raw),stamp)
-                    added,kind=persist(raw,key,actual,force,subtype)
+                    added,kind=persist(raw,key,actual,force,subtype,session_scope)
                 except (ValueError,OSError) as exc:
-                    failed(str(exc) if str(exc) in ('size','damaged','unsupported','workout','course') else 'unreadable')
+                    failed(str(exc) if str(exc) in ('size','damaged','unsupported','workout','course') else 'unreadable',raw)
                 else:
+                    unique.add(digest(raw),kind,added)
                     counters['added' if added else 'skipped']+=1
                     summary['added' if added else 'known']+=1
-                    if kind=='snapshot':
+                    if (subtype in WATCH_ACTIVITY_TYPES or kind in ('activity','snapshot')) and len(counters['activity_candidates'])<24:
+                        counters['activity_candidates'].append(dict(file=issue_label,catalog_type=subtype,kind=kind,known=not added,session=session_name,**fit_metadata(raw)))
+                    if kind in ('metrics','auxiliary'):
+                        counters[kind+('_added' if added else '_known')]+=1
+                        findings.archive(raw,dict(file=issue_label,catalog_type=subtype,kind=kind,known=not added,session=session_name,**fit_metadata(raw)))
+                    elif kind=='snapshot':
                         counters['snapshots_added' if added else 'snapshots_known']+=1
                     elif kind=='wellness':
                         counters['wellness_added' if added else 'wellness_known']+=1
                     elif kind=='bpm':
                         counters['bpm_added' if added else 'bpm_known']+=1
-                    elif added:
-                        counters['activities_added']+=1
+                    elif kind=='activity':
+                        counters['activities_added' if added else 'activities_known']+=1
+                        if activity_test or activity_link:
+                            times=[v.get(2) for _,v in fit.iter_messages(raw,wanted=(18,))]
+                            times=[v+fit.FIT_EPOCH_OFFSET for v in times if type(v) is int and 0x10000000<=v<0xffffffff]
+                            activity_dates[digest(raw)]=min(times) if times else None
             counters['count']+=1
             report('importing')
     error=None
     try:
         if not fit_sync_device(device):raise ProtocolError('not-paired')
         update(id=key,model=model,group=group,stage='connecting',transport='',registration_status=None,protocol_version=None,connect_reply='',connect_reason='',sync_ready_status=None,directory_filter_status=None,file_type_entries=[],file_types_status=None,file_types_count=None)
-        if group=='watch':
+        if activity_link:
+            if group!='watch':raise ProtocolError('not-paired')
+            session_once(True,(3,1,0),scan_watch=True,startup='activity-link')
+            if not (counters['activities_added'] or counters['activities_known']):
+                error='no-activity-exposed'
+        elif activity_test:
+            if group!='watch':raise ProtocolError('not-paired')
+            # First the proven active session, then a fresh watch-initiated
+            # session if no exercise was returned. No uploaded/archive flags.
+            for startup in ('activity-test','watch-initiated'):
+                try:
+                    trace(stage='connecting',transport='',protocol_version=None)
+                    session_once(True,(3,1,0),scan_watch=True,startup=startup)
+                except ProtocolError as exc:
+                    counters['connection_attempts'].append(dict(session=startup,stage=diagnostics.get('stage'),error=str(exc)))
+                    if str(exc) not in ('unsupported-protocol','registration-rejected','timeout','link-lost','link-timeout','service-timeout','link-properties-timeout'):raise
+                else:
+                    counters['connection_attempts'].append(dict(session=startup,stage=diagnostics.get('stage')))
+                if counters['activities_added']+counters['activities_known']:break
+                if counters['total']>=HISTORY_MAX_FILES or legacy_bytes>=HISTORY_MAX_BYTES:break
+            if not (counters['activities_added']+counters['activities_known']):
+                error=('no-files-imported' if counters['failed'] or counters['inspection_limited'] else 'no-activity-exposed') if counters['catalog_read'] else next((d['error'] for d in reversed(counters['connection_attempts']) if d.get('error')),'no-files')
+        elif legacy_history:
+            if group!='watch':raise ProtocolError('not-paired')
+            # Fresh sessions, alternate registration channel, plus the separate
+            # legacy service if present. Never retry auth or write to the watch.
+            for mode in ('auto','ml-rx','legacy'):
+                try:
+                    trace(stage='connecting',transport='',protocol_version=None)
+                    session_once(True,(3,1,0),scan_watch=True,mode_override=mode)
+                except ProtocolError as exc:
+                    counters['connection_attempts'].append(dict(session='gdi-first',mode=mode,stage=diagnostics.get('stage'),error=str(exc)))
+                    if str(exc) not in ('unsupported-protocol','registration-rejected','timeout','link-lost','link-timeout','service-timeout','link-properties-timeout'):raise
+                else:
+                    counters['connection_attempts'].append(dict(session='gdi-first',mode=mode,stage=diagnostics.get('stage')))
+                if counters['activities_added']+counters['activities_known']:break
+                if counters['total']>=HISTORY_MAX_FILES or legacy_bytes>=HISTORY_MAX_BYTES:break
+            if not (counters['activities_added']+counters['activities_known']):
+                error=('no-files-imported' if counters['failed'] or counters['inspection_limited'] else 'no-activity-exposed') if counters['catalog_read'] else next((d['error'] for d in reversed(counters['connection_attempts']) if d.get('error')),'no-files')
+        elif group=='watch':
             if active_first:
                 # Use the exact active pending sequence confirmed on the
                 # Instinct 2S Solar; no change to the handshake itself.
                 # Pending-upload, default and unfiltered are documented
-                # directory views. If the active handshake exposes nothing,
-                # make ONE ordinary session with no selector message.
+                # directory views. Treat the standard original directory
+                # as a complementary activity catalog on the tested model,
+                # even if the active path already imported health files.
+                # Read it in a fresh session without a selector message.
                 run_session(True,(3,1,0))
-                if not counters['total']:
-                    run_session(False,(None,))
+                if dual_catalog or not counters['total']:
+                    run_session(False,(None,1,3,0) if history_scan else (None,),complement=dual_catalog)
             else:
                 # Preserve the 0.32 normal session exactly BEFORE asking
                 # for other directory views. Never let a filter hide it.
-                run_session(False,(None,3,0))
+                run_session(False,(None,3,1,0) if force else (None,3,0))
         else:
             run_session(False,(None,))
-        if counters['total']==0:
+        if counters['total']==0 and not error:
             error='no-files' if counters['catalog_read'] else last_directory_error or 'no-files'
     except ProtocolError as exc:
         error=str(exc)
@@ -357,12 +576,199 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False):
         error='bluetooth-error'
         name=error_name(exc)
         if name!='unknown':diagnostics['dbus_error']=name
-    if not error and counters['total'] and counters['failed']==counters['total']:
+    if not error and counters['total'] and not (counters['added'] or counters['skipped']):
         error='no-files-imported'
-    result=dict(counters,**diagnostics,group=group,model=model,recovery=recovery,finished=int(time.time()),issues=issues,error=error)
+    health_only=bool(not error and group=='watch' and not (counters['activities_added']+counters['activities_known']) and
+                     counters['snapshots_added']+counters['snapshots_known']+counters['wellness_added']+counters['wellness_known'])
+    counters['health_only']=health_only
+    if activity_test or activity_link:
+        counters.update(recent_activities=sum(v is not None and started-86400<=v<=started+300 for v in activity_dates.values()),
+                        older_activities=sum(v is not None and v<started-86400 for v in activity_dates.values()),
+                        activity_time_unknown=sum(v is None or v>started+300 for v in activity_dates.values()))
+    payload=findings.payload()
+    result=dict(counters,**diagnostics,group=group,model=model,recovery=recovery,finished=int(time.time()),error=error)
+    result.update(payload)
+    result.update(unique.report())
     with database() as db:
-        put(db,'ble_last',result)
-    report(error or 'done')
+        put(db,'ble_activity_link_last' if activity_link else 'ble_activity_test_last' if activity_test else 'ble_legacy_history_last' if legacy_history else 'ble_last',result)
+    report(error or ('health-only' if health_only else 'done'))
+    return result
+
+def probe_file_access(bluez,key,device):
+    """One explicit read-only FileAccess probe; never replace the sync result."""
+    diagnostics={}
+    group=device.get('group') or device_group(device.get('model_name') or device.get('name'),device.get('gps',False))
+    result=dict(status='error',model=device.get('name','Garmin'),helper_build=HELPER_BUILD)
+    def trace(**values):
+        # No protobuf bytes, device identifiers, UUIDs, file names or sizes.
+        fields={k:v for k,v in values.items() if k in ('stage','transport','protocol_version','registration_status','modern_protocol')}
+        diagnostics.update(fields)
+        if fields:update(**fields)
+    def tick():update()
+    try:
+        if group!='watch' or not fit_sync_device(device):raise ProtocolError('not-paired')
+        update(code='connecting',id=key,group=group,model=result['model'],stage='fileaccess-connect')
+        with bluez.connect(device,tick,trace=trace) as transport:
+            cid=client_id()
+            transport.register(cid)
+            update(code='reading')
+            result.update(FileAccessProbe(transport,cid,trace=trace).inspect_file_access())
+    except ProtocolError as exc:
+        result['error']=str(exc)
+    except Exception as exc:
+        result['error']='bluetooth-error'
+        name=error_name(exc)
+        if name!='unknown':result['dbus_error']=name
+    result.update(diagnostics,finished=int(time.time()))
+    with database() as db:
+        put(db,'ble_probe_last',result)
+    update(code='ready',stage='',transport='')
+    return result
+
+def recover_history(bluez,key,device):
+    """Manual modern historical recovery, independent of legacy health sync."""
+    group=device.get('group') or device_group(device.get('model_name') or device.get('name'),device.get('gps',False))
+    unique=UniquePayloads()
+    result=dict(status='error',helper_build=HELPER_BUILD,started=int(time.time()),
+                activities_added=0,activities_known=0,snapshots_added=0,snapshots_known=0,
+                catalog_items=0,activity_candidates=0,unknown_items=0,failed=0,limited=0,pages=0,
+                views=[],catalog_types=[],activity_candidates_details=[])
+    def trace(**values):
+        safe={k:v for k,v in values.items() if k in ('stage','transport','protocol_version','registration_status','modern_protocol','connection_ready')}
+        result.update(safe)
+        if safe:update(**safe)
+    def tick():update()
+    def report(code):
+        update(code=code,count=result['activities_added']+result['activities_known']+result['snapshots_added']+result['snapshots_known']+result['failed'],
+               total=result['activity_candidates'])
+    try:
+        if group!='watch' or not fit_sync_device(device):raise ProtocolError('not-paired')
+        update(code='connecting',id=key,group=group,model=device.get('name','Garmin'),stage='history-connect')
+        with bluez.connect(device,tick,trace=trace,scan_watch=True) as transport:
+            cid=client_id()
+            transport.register(cid)
+            session=HistorySession(transport,cid,trace=trace)
+            report('reading')
+            result['status']=session.enable()
+            result['capability_status']=result['status']
+            if result['status']=='advertised':
+                items={}
+                # Filtered views first so a large unfiltered history cannot
+                # exhaust the bounded catalog before activity summaries.
+                for subtype in (20,33,4,None):
+                    view=dict(subtype=subtype,items=0,pages=0,complete=False)
+                    result['views'].append(view)
+                    try:rows,pages,complete=session.catalog(subtype)
+                    except (ProtocolError,FileRejected) as exc:
+                        view['status']=str(exc)
+                        if str(exc) not in ('catalog-rejected','catalog-no-response'):raise
+                        continue
+                    view.update(items=len(rows),pages=pages,complete=complete,status='catalog')
+                    result['pages']+=pages
+                    for row in rows:
+                        previous=items.get(row['uid'])
+                        if previous is not None:
+                            if previous['size']!=row['size'] or (previous['subtype'] is not None and row['subtype'] is not None and previous['subtype']!=row['subtype']):
+                                raise ProtocolError('bad-directory')
+                            if row['subtype'] is None:continue
+                        if len(items)>=HISTORY_MAX_ITEMS and row['uid'] not in items:
+                            result['limited']+=1;continue
+                        items[row['uid']]=row
+                counts=Counter(r['subtype'] for r in items.values() if r['subtype'] is not None)
+                result.update(catalog_items=len(items),unknown_items=sum(r['subtype'] is None for r in items.values()),
+                              catalog_types=[dict(subtype=t,count=n) for t,n in sorted(counts.items())[:64]],
+                              activity_candidates=sum(counts[t] for t in HISTORY_TYPES))
+                chosen=sorted((r for r in items.values() if r['subtype'] in HISTORY_TYPES),
+                              key=lambda r:(r['subtype']==4,-r['tx']))
+                report('importing')
+                byte_budget=0
+                payloads=set()
+                for seq,item in enumerate(chosen):
+                    if seq>=HISTORY_MAX_FILES or byte_budget+item['size']>HISTORY_MAX_BYTES:
+                        result['limited']+=1;continue
+                    if shutil.disk_usage(DATA).free<LIMIT+64*1024**2:raise ProtocolError('storage')
+                    byte_budget+=item['size']
+                    try:
+                        raw=session.pull(item)
+                        if len(raw)!=item['size'] or len(raw)>LIMIT:raise ValueError('size')
+                        kind=validate(raw)
+                        meta=fit_metadata(raw)
+                        if kind not in ('activity','snapshot') or meta['fit_type']!=item['subtype']:
+                            raise ValueError('unsupported')
+                        checksum=digest(raw)
+                        if checksum in payloads:
+                            unique.add(checksum,kind,False)
+                            continue
+                        added,_=save_payload(raw,kind)
+                        payloads.add(checksum)
+                        unique.add(checksum,kind,added)
+                        result[('activities' if kind=='activity' else 'snapshots')+('_added' if added else '_known')]+=1
+                        if len(result['activity_candidates_details'])<24:
+                            result['activity_candidates_details'].append(dict(meta,kind=kind,known=not added,catalog_type=item['subtype']))
+                        with database() as db:put(db,'revision',str(time.time_ns()))
+                    except (FileRejected,ValueError,OSError) as exc:
+                        result['failed']+=1
+                        result['last_file_error']=str(exc) if str(exc) in ('bad-size','download-rejected','bad-transfer','size','unsupported','damaged') else 'unreadable'
+                    report('importing')
+                result['status']='complete' if all(v['complete'] for v in result['views']) and not result['limited'] and not result['failed'] else 'partial'
+    except ProtocolError as exc:
+        result.update(status='error',error=str(exc))
+    except Exception as exc:
+        result.update(status='error',error='bluetooth-error',dbus_error=error_name(exc))
+    result['finished']=int(time.time())
+    result.update(unique.report())
+    with database() as db:put(db,'ble_history_last',result)
+    update(code='ready',stage='',transport='')
+    return result
+
+def recover_explore(bluez,key,device):
+    """Read only explicitly announced historical activity lines."""
+    result=dict(helper_build=HELPER_BUILD,started=int(time.time()),status='error',activities_added=0,activities_known=0,failed=0)
+    session=None
+    def trace(**values):
+        safe={k:v for k,v in values.items() if k in ('stage','transport','protocol_version','registration_status','modern_protocol')}
+        result.update(safe)
+        if safe:update(**safe)
+    try:
+        if not fit_sync_device(device) or (device.get('group') or device_group(device.get('name')))!='watch':
+            raise ProtocolError('not-paired')
+        update(code='connecting',id=key,group='watch',model=device.get('name','Garmin'),stage='explore-connect')
+        with bluez.connect(device,lambda:update(),trace=trace,scan_watch=True) as transport:
+            cid=client_id()
+            transport.register(cid)
+            session=ExploreSession(transport,cid,trace=trace)
+            update(code='reading')
+            result['status']=session.retrieve()
+    except ProtocolError as exc:
+        result.update(status='error',error=str(exc))
+    except Exception as exc:
+        result.update(status='error',error='bluetooth-error',dbus_error=error_name(exc))
+    if session is not None:
+        result.update(explore_start_status=session.start_status,explore_finish_status=session.finish_status,
+                      explore_counts=dict(session.counts),explore_methods=[dict(method=k,count=v) for k,v in sorted(session.methods.items())])
+        # Commit only complete received lines, even if a later line or the
+        # connection fails. Never save an incomplete activity.
+        for value in session.completed:
+            try:
+                raw=explore_summary.encode(value)
+                if validate(raw)!='activity':raise ValueError('unsupported')
+                target=import_target(INBOX,digest(raw),'activity')
+                target=target.with_name('explore-'+target.name)
+                with tempfile.NamedTemporaryFile(dir=DATA,prefix='.ble-part-') as f:
+                    f.write(raw);f.flush();os.fsync(f.fileno())
+                    try:os.link(f.name,target)
+                    except FileExistsError:
+                        if digest(read(target))!=digest(raw):raise ValueError('damaged')
+                        result['activities_known']+=1
+                    else:result['activities_added']+=1
+                with database() as db:put(db,'revision',str(time.time_ns()))
+            except (ValueError,OSError,OverflowError):
+                result['failed']+=1
+        if result['failed'] or (result['status']=='error' and (result['activities_added'] or result['activities_known'])):
+            result['status']='partial'
+    result['finished']=int(time.time())
+    with database() as db:put(db,'ble_explore_last',result)
+    update(code='ready',stage='',transport='')
     return result
 
 def export_activity(activity):
@@ -373,6 +779,7 @@ def export_activity(activity):
         rows=db.execute('SELECT path,result FROM cache').fetchall()
     import json
     raw=None
+    derived=False
     for path,result in rows:
         if json.loads(result).get('id')!=activity:
             continue
@@ -385,6 +792,7 @@ def export_activity(activity):
                 if validate(contents)!='activity':
                     continue
                 raw=contents
+                derived=bool(json.loads(result).get('derived_summary'))
                 break
         except (OSError,ValueError):
             continue
@@ -398,7 +806,7 @@ def export_activity(activity):
         folder.mkdir(mode=0o700,exist_ok=True)
         if not folder.is_dir():
             raise ValueError('invalid export directory')
-    dest=target/(activity+'.fit')
+    dest=target/(('explore-' if derived else '')+activity+'.fit')
     with tempfile.NamedTemporaryFile(dir=target,prefix='.export-') as f:
         f.write(raw)
         f.flush()
@@ -514,7 +922,7 @@ def watch():
                     if not found or state.get('code') in (None,'no-watch','bluetooth-off','bluetooth-error','missing-dependency','not-paired','helper-offline'):
                         state['code']='ready' if found else 'no-watch'
                     job=gpx.ble_claim(db,found)
-                    manual=bool(request and len(request)==3 and time.time()-120<request[2]<=time.time() and request[0] in found and fit_sync_device(found[request[0]]) and request[1] in ('sync','verify','recovery','standard'))
+                    manual=bool(request and len(request)==3 and time.time()-120<request[2]<=time.time() and request[0] in found and fit_sync_device(found[request[0]]) and request[1] in ('sync','verify','recovery','standard','fileaccess-probe','history','legacy-history','activity-test','activity-link','explore-history') and (request[1] not in ('fileaccess-probe','history','legacy-history','activity-test','activity-link','explore-history') or device_group(found[request[0]].get('model_name') or found[request[0]].get('name'),found[request[0]].get('gps',False))=='watch'))
                     due=auto in found and fit_sync_device(found[auto]) and time.monotonic()-last_attempt>=AUTO_PERIOD
                     if job:state['code']='gpx-running'
                     elif manual or due:state['code']='connecting'
@@ -525,7 +933,20 @@ def watch():
                     key=request[0] if manual else auto
                     last_attempt=time.monotonic()
                     update(id=key,model=found[key]['name'])
-                    run_sync(bluez,key,found[key],manual and request[1]=='verify',recovery=manual and request[1]=='recovery',standard=manual and request[1]=='standard')
+                    if manual and request[1]=='history':
+                        recover_history(bluez,key,found[key])
+                    elif manual and request[1]=='activity-link':
+                        run_sync(bluez,key,found[key],True,manual=True,activity_link=True)
+                    elif manual and request[1]=='explore-history':
+                        recover_explore(bluez,key,found[key])
+                    elif manual and request[1]=='activity-test':
+                        run_sync(bluez,key,found[key],True,manual=True,activity_test=True)
+                    elif manual and request[1]=='legacy-history':
+                        run_sync(bluez,key,found[key],True,manual=True,legacy_history=True)
+                    elif manual and request[1]=='fileaccess-probe':
+                        probe_file_access(bluez,key,found[key])
+                    else:
+                        run_sync(bluez,key,found[key],manual and request[1]=='verify',recovery=manual and request[1]=='recovery',standard=manual and request[1]=='standard',manual=manual)
                 elif request:
                     update(code='not-paired')
             except ImportError:

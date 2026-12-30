@@ -46,7 +46,7 @@ class Regression(unittest.TestCase):
         r=m.scan()
         self.assertEqual(len(r['rows']),1)
         self.assertCountEqual([e['code'] for e in r['issues']],['course','workout','damaged','damaged'])
-        self.assertEqual(w.ingest([[w.Entry(p.name,p.stat().st_size,p) for p in m.INBOX.iterdir()]],w.copy_file),(1,4))
+        self.assertEqual(w.ingest([[w.Entry(p.name,p.stat().st_size,p) for p in m.INBOX.iterdir()]],w.copy_file),(1,2))
 
     def test_truncated_messages_with_valid_crc(self):
         for body in (sample[12:-3],sample[12:-2]+b'\x40'):
@@ -116,7 +116,8 @@ class Regression(unittest.TestCase):
         with patch.object(w.subprocess,'Popen') as popen,patch.object(w,'IDLE',-1):
             proc=popen.return_value.__enter__.return_value
             proc.poll.return_value=None
-            proc.wait.side_effect=[subprocess.TimeoutExpired('mock',4),0]
+            proc.wait.side_effect=[subprocess.TimeoutExpired('mock',4),-9]
+            proc.returncode=-9
             self.assertFalse(w.supervise(d,False))
             proc.kill.assert_called_once()
             self.assertEqual(m.state()['live']['code'],'timeout')

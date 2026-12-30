@@ -219,24 +219,12 @@ def child(folder,name):
         raise MassError('ambiguous')
     return matches[0] if matches else None
 
-def activity_dirs(root):
-    """Support Activity and HSA folders under Garmin, Primary/Garmin or root."""
-    candidates=[root,child(root,'Primary')]
-    found=[]
-    for base in candidates:
-        if base is None:
-            continue
-        garmin=child(base,'Garmin')
-        for folder in (garmin,base):
-            if folder is None:
-                continue
-            for name in ('Activity','Activities','HSA','Monitor','Monitoring','Sleep','HRVStatus','Metrics'):
-                activity=child(folder,name)
-                if activity and activity not in found:
-                    found.append(activity)
-    return found
+def activity_dirs(root,recover=False):
+    from fitpaths import directories
+    return directories(root,recover)
 
-def groups(usb,report=lambda phase:None,meta=None):
+
+def groups(usb,report=lambda phase:None,meta=None,recover=False):
     """Build read-only entries for the proven Garmin-backed filesystem only."""
     from direct import Entry
     found=ensure_mounted(usb,report)
@@ -272,7 +260,7 @@ def groups(usb,report=lambda phase:None,meta=None):
                 except Exception:
                     # A malformed device XML must not block FIT imports.
                     pass
-            dirs=activity_dirs(m.root)
+            dirs=activity_dirs(m.root,recover)
             for activity in dirs:
                 # Reject nested mounts (or any unexpected cross-device traversal).
                 volume_dev=m.root.stat().st_dev
@@ -308,7 +296,11 @@ def fetch(usb,entry,out,reader,expected=None):
         raise MassError('disconnected')
     verified=mounts(found)
     if path.is_symlink() or not any(path.is_relative_to(m.root) and
-            path.resolve().is_relative_to(m.root.resolve()) for m in verified):
+            path.resolve().is_relative_to(m.root.resolve()) and
+            path.stat().st_dev==m.root.stat().st_dev and
+            not any((m.root.joinpath(*path.relative_to(m.root).parts[:i])).is_symlink()
+                    for i in range(1,len(path.relative_to(m.root).parts)+1))
+            for m in verified):
         raise MassError('disconnected')
     out.write(reader(path))
 

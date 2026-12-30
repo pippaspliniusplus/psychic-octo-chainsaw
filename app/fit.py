@@ -132,7 +132,7 @@ def _value(raw: bytes, size: int, base_type: int, big_endian: bool,
 
 
 def iter_messages(data: bytes, wanted: Collection[int] | None = None,
-                  arrays: Collection[int] = ()):
+                  arrays: Collection[int] = (), definition=None):
     """Yields (global message number, {field number: value}) for each data message, each value
     by its base type (_value; the arrays of the messages in `arrays` as tuples). A message after
     a compressed-timestamp header has the time that header gives it as its timestamp field
@@ -143,7 +143,7 @@ def iter_messages(data: bytes, wanted: Collection[int] | None = None,
     Malformed or truncated input raises FitError (never IndexError/struct.error).
     """
     try:
-        yield from _iter_messages(data, wanted, arrays)
+        yield from _iter_messages(data, wanted, arrays, definition)
     except (IndexError, struct.error) as e:
         raise FitError(_("Damaged FIT file ({error})").format(error=e)) from e
 
@@ -159,7 +159,7 @@ def _check_header(data: bytes) -> int:
     return header_size
 
 
-def _iter_messages(data: bytes, wanted: Collection[int] | None, arrays: Collection[int] = ()):
+def _iter_messages(data: bytes, wanted: Collection[int] | None, arrays: Collection[int] = (), definition=None):
     header_size = _check_header(data)
     data_size = struct.unpack_from("<I", data, 4)[0]
     end = min(len(data), header_size + data_size)
@@ -198,6 +198,7 @@ def _iter_messages(data: bytes, wanted: Collection[int] | None, arrays: Collecti
                 fields.append((num, field_size, base_type))
                 size += field_size
                 pos += 3
+            dev_fields = []
             if has_dev:
                 if pos + 1 > end:
                     raise FitError(_("Truncated FIT definition message"))
@@ -206,8 +207,11 @@ def _iter_messages(data: bytes, wanted: Collection[int] | None, arrays: Collecti
                 if pos + 3 * ndev > end:
                     raise FitError(_("Truncated FIT definition message"))
                 for _dev in range(ndev):
+                    dev_fields.append(tuple(data[pos:pos+3]))
                     size += data[pos + 1]
                     pos += 3
+            if definition is not None:
+                definition(global_num, big_endian, fields, dev_fields)
             defs[local] = _Def(big_endian, global_num, fields, size, time_field)
             continue
         d = defs.get(local)

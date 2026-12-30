@@ -11,6 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'app'))
 import mobile
 import report_export
 import report_pdf
+import diagnostics
 from oecommon import DATA
 
 def build(mode,anchor,german):
@@ -27,8 +28,11 @@ def watch():
     with (DATA/'report.lock').open('w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         report_export.reset(DATA)
+        diagnostics.reset(DATA)
         while True:
-            try:report_export.process(DATA,Path.home()/'Downloads',build)
+            try:
+                diagnostics.process(DATA,Path.home()/'Downloads')
+                report_export.process(DATA,Path.home()/'Downloads',build)
             except Exception as exc:print(type(exc).__name__,flush=True)
             time.sleep(2)
 

@@ -24,7 +24,7 @@ const state={page:5,calendarDay:"2026-03-27",currentDay:today,fromCalendar:false
     healthDay:"",healthMode:"daily",periodMode:"week",periodAnchor:today,periodOrigin:0,periodRequest:0,periodData:{},
     de:false,imperial:false,dark:true,errorText:"",
     dataSet:{rows:[],snapshots:[],calendar_days:{},wellness_days:[],week:[0,0,0],issues:[],notes:[]},
-    info:{},gpxBleRequesting:false,pdfRequesting:false,pdfFeedback:{},live:{},bluetooth:{},filterName:"",sportFilters:[""],tabs:["Home","Activities","Devices","Settings","Health","Calendar"],
+    info:{},diagnosticExpanded:{},diagnosticRequesting:false,diagnosticFeedback:{},archiveSelected:null,archiveResult:{},archiveRaw:false,archiveRequest:0,gpxBleRequesting:false,pdfRequesting:false,pdfFeedback:{},live:{},bluetooth:{},filterName:"",sportFilters:[""],tabs:["Home","Activities","Devices","Settings","Health","Calendar"],
     feed:{positionViewAtBeginning(){}},Qt:{formatDate(){return today},formatDateTime(){return today}},
     py:{call(name,args,cb){calls.push([name,args,cb])}}};
 const app=new Function("state","with(state){"+logic+"\nreturn {buildRows,reconcileDeviceRows,syncDeviceRows,act,go,loadPeriod,periodMetric,periodCaption,saveManual,deleteManual,cancelManual};}")(state);
@@ -752,7 +752,7 @@ console.log("GPSMAP live discovery-to-track-import route, exact identity and pro
 
 // Group order and transport-specific actions with multiple paired devices.
 state.page=2;state.de=false;state.gpxBleRequesting=false;
-state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true};
+state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.43.0"};
 state.bluetooth={code:"ready",devices:[{id:"gps1",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:05"},{id:"gps2",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:06"},{id:"watch",name:"Instinct 2S Solar",group:"watch"},{id:"bpm",name:"Index BPM",group:"bpm"},{id:"scale",name:"Index S2",group:"scale"}]};
 state.info={gpx:{online:true},gpx_ble:{online:true},trusted:[],last:{}};
 let grouped=app.buildRows();
@@ -761,6 +761,21 @@ let generic=grouped.filter(x=>x.action==="ble_sync");
 assert.deepStrictEqual(generic.map(x=>x.value),["watch","bpm"]);
 assert(!grouped.some(x=>x.action==="gpx_pull")); // the connected mass-storage device is a watch
 assert(grouped.some(x=>x.action==="sync"&&x.value==="usb-watch"));
+assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.43.0"));
+state.info.usb_attempt={group:"watch",mode:"verify",code:"failed",requested:1798580346,started:1798580350,finished:1798580355,error:"worker-exit",phase:"listing",exit_code:1};
+let failedUsb=app.buildRows();
+assert(failedUsb.some(x=>x.heading==="Latest USB attempt · USB import process stopped unexpectedly"));
+assert(failedUsb.some(x=>x.heading==="Last completed import unchanged"&&x.body.includes("Exit code: 1")));
+state.info.usb_attempt={group:"watch",mode:"verify",code:"queued",requested:1798580346};
+state.info.usb_pending=true;
+assert(app.buildRows().some(x=>x.heading==="Waiting for USB scan"));
+assert(!app.buildRows().some(x=>x.action==="verify"));
+state.info.usb_attempt={};state.info.usb_pending=false;
+delete state.live.helper_build;
+assert(app.buildRows().some(x=>x.heading==="Update USB helper"));
+assert(!app.buildRows().some(x=>x.action==="verify"));
+state.live.helper_build="0.43.0";
+
 let recovery=grouped.find(x=>x.action==="ble_recovery");assert(recovery&&recovery.value==="watch");
 app.act(recovery);assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_recovery","watch"]]);
 assert(grouped.some(x=>x.action==="gpx_ble_tracks"&&x.value==="gps1"));
@@ -813,6 +828,8 @@ assert.equal(savedY,state.feed.contentY);assert.equal(edits.length,0);
 console.log("GPS diagnostics viewport offset, movement deferral and heartbeat-only update checks passed");
 
 state.info.ble_last={finished:1,group:"watch",catalog_read:true,total:4,activity_files:1,wellness_files:2,snapshot_files:1,added:3,skipped:0,failed:1,directory_filter_status:0,snapshots_added:0,catalog_types:[{subtype:49,available:2,selected:2,added:2,known:0,failed:0},{subtype:70,available:1,selected:1,added:0,known:0,failed:1},{subtype:99,available:1,selected:0,added:0,known:0,failed:0}]};
+assert(!app.buildRows().find(x=>x.heading==="Watch file catalog").body.includes("FIT type 99"));
+app.act(app.buildRows().find(x=>x.heading==="Watch file catalog"));
 let healthRows=app.buildRows();
 assert(healthRows.some(x=>x.heading==="Available FIT files"&&x.body.includes("2 daily health files")&&x.body.includes("1 separate Health Snapshot files")));
 assert(healthRows.some(x=>x.heading==="Full catalog request"&&x.body==="Accepted"));
@@ -821,6 +838,7 @@ assert(healthRows.some(x=>x.heading==="Sync health data (active session)"&&x.act
 console.log("Watch health catalog counts, rejected snapshots and active recovery action passed");
 
 state.info.ble_last={finished:1,group:"watch",helper_build:"0.34.0",catalog_read:true,total:0,added:0,skipped:0,failed:0,error:"no-files",catalog_types:[],catalog_attempts:[{session:"standard",filter:null,status:null,bytes:0,entries:0,fit:0,supported:0},{session:"standard",filter:3,status:0,bytes:16,entries:0,fit:0,supported:0},{session:"standard",filter:0,status:-1,bytes:32,entries:1,fit:0,supported:0,types:[{type:12,subtype:7,count:1}]}]};
+app.act(app.buildRows().find(x=>x.heading==="Watch directory attempts"));
 let emptyRows=app.buildRows();
 let watchAttempts=emptyRows.find(x=>x.heading==="Watch directory attempts");
 assert(watchAttempts&&watchAttempts.body.includes("Helper 0.34.0")&&watchAttempts.body.includes("Standard / Original: 0 B")&&watchAttempts.body.includes("Pending [OK]: 16 B")&&watchAttempts.body.includes("12/7×1"));
@@ -843,3 +861,65 @@ state.bluetooth.pending=false;
 state.info.ble_last.catalog_attempts=[{session:"standard",bytes:32,entries:0,fit:0,supported:0}];
 assert(app.buildRows().some(x=>x.heading==="Watch directory attempts"&&x.body.includes("Standard / Original: 32 B")));
 console.log("Instinct active default, standard compatibility action, import summary placement and null filter label passed");
+
+// Dual catalog results distinguish type-4 references from real activity files.
+state.info.ble_last={finished:1,group:"watch",helper_build:"0.36.0",dual_catalog:true,catalog_read:true,total:4,added:1,skipped:3,failed:0,activities_added:0,activities_known:2,snapshots_added:0,snapshots_known:1,wellness_added:1,wellness_known:0,activity_files:3,wellness_files:1,snapshot_files:0,catalog_attempts:[{session:"active",filter:3,status:0,bytes:64,entries:4,fit:4,supported:4,activity_entries:3,activities_added:0,activities_known:2},{session:"standard",purpose:"activity-check",bytes:32,entries:0,fit:0,supported:0,activity_entries:0,activities_added:0,activities_known:0}],catalog_types:[{subtype:4,available:3,selected:3,added:0,known:3,failed:0}]};
+let dualRows=app.buildRows();
+assert(dualRows.some(x=>x.action==="ble_sync"&&x.body.includes("standard activity check")));
+assert(dualRows.some(x=>x.heading==="Imported content"&&x.body.includes("2 known activities")&&x.body.includes("1 known snapshots")));
+assert(dualRows.some(x=>x.heading==="Watch directory attempts"&&x.body.includes("Standard / Original: 32 B")&&x.body.includes("3 activity candidates")&&x.body.includes("2 known activities")));
+assert(dualRows.some(x=>x.heading==="No new activity imported"&&x.body.includes("0 standard catalog candidates")));
+state.info.ble_last.activities_added=1;
+assert(!app.buildRows().some(x=>x.heading==="No new activity imported"));
+console.log("Dual activity catalogs and actual activity/snapshot result diagnostics passed");
+
+// Physical 0.36.0 result: only health and snapshot FITs, empty Activities.
+state.info.ble_last={finished:1,group:"watch",health_only:true,dual_catalog:true,catalog_read:true,total:43,added:2,skipped:39,failed:2,activities_added:0,activities_known:0,snapshots_added:0,snapshots_known:3,wellness_added:2,wellness_known:36,catalog_attempts:[]};
+state.page=1;state.selected=null;state.dataSet.rows=[];state.filterName="";
+let emptyActivities=app.buildRows();
+assert(emptyActivities.some(x=>x.heading==="No recorded activities imported"&&x.body.includes("Verify all Bluetooth files")&&x.action==="devices"));
+state.page=2;state.bluetooth.code="health-only";state.bluetooth.model="Instinct 2S Solar";state.bluetooth.group="watch";
+state.info.ble_probe_last={finished:1,status:"catalog",catalog_items:3,activity_candidates:2,unknown_items:1,more_pages:true,catalog_status:0};
+let probeRows=app.buildRows();
+assert(probeRows.some(x=>x.body.includes("Health sync complete")&&x.body.includes("no recorded activities")));
+assert(probeRows.some(x=>x.heading==="Newer Bluetooth catalog check"&&x.body.includes("2 activity candidates")&&x.body.includes("more pages available")&&x.body.includes("no activity files downloaded")));
+const probeButton=probeRows.find(x=>x.action==="ble_fileaccess_probe"&&x.value==="watch");
+assert(probeButton);app.act(probeButton);
+assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_fileaccess_probe","watch"]]);
+state.info.ble_probe_last={finished:1,status:"fileaccess-not-advertised"};
+assert(app.buildRows().some(x=>x.heading==="Newer Bluetooth catalog check"&&x.body.includes("did not advertise")));
+console.log("Empty activity explanation, health-only status, modern catalog result and probe request passed");
+// Recovery metadata is shown without requiring raw FIT contents.
+state.info.last={finished:1,group:"watch",recovery_scan:true,added:1,skipped:2,failed:1,activities_added:1,activities_known:2,snapshots_added:0,snapshots_known:0,wellness_added:0,wellness_known:0,catalog_folder_count:1,file_catalog:[{folder:"mass/sda/Garmin/Activity/Archive",total:4,activity_added:1,activity_known:2,failed:1}],issues:[{file:"GCT00509.fit",folder:"Garmin/Metrics",code:"unsupported",fit_type:44,fit_bytes:120,fit_integrity:"valid",fit_messages:[0,987],fit_message_count:2}]};
+state.info.ble_last={finished:1,group:"watch",recovery_scan:true,catalog_read:true,added:1,skipped:0,failed:1,total:2,inspected_extra:1,activities_added:1,activities_known:0,snapshots_added:0,snapshots_known:0,wellness_added:0,wellness_known:0,catalog_types:[],activity_candidates:[{file:"FIT #3",catalog_type:58,fit_type:4,fit_bytes:100,fit_integrity:"valid",fit_messages:[0,18],kind:"activity",known:false}],issues:[{file:"FIT #2",code:"unsupported",catalog_type:44,fit_type:44,fit_bytes:120,fit_integrity:"valid",fit_messages:[0,998],fit_message_count:2}]};
+for(const heading of ["Full USB recovery scan","File detail examples","Activity candidate details"])app.act(app.buildRows().find(x=>x.heading===heading));
+const recoveryRows=app.buildRows();
+assert(recoveryRows.some(x=>x.heading==="Full USB recovery scan"&&x.body.includes("Garmin/Activity/Archive")&&x.body.includes("3 activities")));
+assert(recoveryRows.some(x=>x.heading==="Imported content"&&x.body.includes("2 known activities")));
+assert(recoveryRows.some(x=>x.heading==="File detail examples"&&x.body.includes("GCT00509.fit")&&x.body.includes("Message IDs: 0, 987")));
+assert(recoveryRows.some(x=>x.heading==="Additional FIT investigation"&&x.body.includes("58, 72, 74")));
+assert(recoveryRows.some(x=>x.heading==="Activity candidate details"&&x.body.includes("Catalog type 58")&&x.body.includes("FIT type 4")));
+console.log("USB recovery catalog and detailed Bluetooth/USB FIT diagnosis checks passed");
+// Supplementary files are private and raw stored values require an explicit tap.
+state.feed.positionViewAtBeginning=()=>{};
+state.dataSet.archive_count=1;
+state.dataSet.archive=[{id:"sample",file_type:44,category:"metrics",bytes:447,messages:[{id:241,count:1}]}];
+state.info.diagnostics_export={online:true};
+const diag=app.buildRows().find(x=>x.action==="diagnostics_export");
+assert(diag.body.includes("no FIT values or filenames"));
+app.act(diag);
+assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.request_diagnostics",[]]);
+state.diagnosticRequesting=false;
+state.diagnosticFeedback={code:"done",file:"openExpress-UT/Diagnostics/test.json"};
+assert(app.buildRows().some(x=>x.heading==="Diagnostics saved"&&x.body.includes("test.json")));
+app.act(app.buildRows().find(x=>x.action==="fit_archive"));
+assert.equal(state.page,10);
+app.act(app.buildRows().find(x=>x.action==="fit_archive_open"));
+assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.archive_detail",["sample"]]);
+calls.at(-1)[2]({file_type:44,category:"metrics",bytes:447,messages:[{id:241,count:1}],raw:[{message:241,fields:[[0,42]]}]});
+assert(!app.buildRows().some(x=>x.heading==="Message 241"));
+app.act(app.buildRows().find(x=>x.action==="fit_raw"));
+assert(app.buildRows().some(x=>x.heading==="Message 241"&&x.body.includes("#0: 42")));
+app.act(app.buildRows().find(x=>x.action==="devices"));
+assert.equal(state.page,2);
+console.log("Private supplemental FIT navigation, explicit raw preview, metadata-only diagnostic export routing passed");
