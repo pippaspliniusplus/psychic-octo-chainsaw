@@ -17,6 +17,8 @@ jobs:
       - name: Check out verified build archive
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: refs/heads/publish-prereleases-20261230
+          fetch-depth: 1
           persist-credentials: false
       - name: Publish only missing prereleases with original assets
         env:
