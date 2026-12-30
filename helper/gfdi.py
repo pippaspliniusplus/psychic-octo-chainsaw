@@ -344,7 +344,7 @@ class Session:
             if modern and not getattr(self,'probe_only',False):
                 raise ProtocolError('unsupported-protocol') # modern FileAccess/Sync2
             if not self.configuration:
-                self.send(5050,b'\x01\x29') # FIT link, sync, host-initiated sync
+                self.send(5050,getattr(self,'configuration_payload',b'\x01\x29')) # session capability subset
                 self.configuration=True
         elif kind==5009 and self.activity_notifications:
             # FILE_AVAILABLE: watch-originated directory entry, optional byte.

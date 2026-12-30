@@ -66,7 +66,7 @@ class V041(unittest.TestCase):
         self.assertEqual(d['bluetooth_legacy_history']['unique_activities_added'],1)
         self.assertEqual(d['bluetooth_legacy_history']['catalog_attempts'][0]['file_type_entries'][0]['subtype'],20)
         self.assertNotIn('private-person-name',json.dumps(d))
-        self.assertEqual(d['schema'],5)
+        self.assertEqual(d['schema'],11)
         self.assertEqual(len(mobile.scan()['rows']),1)
     def test_legacy_empty_history(self):
         z=AlternateBlueZ(success_mode='never')

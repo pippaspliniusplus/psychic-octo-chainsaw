@@ -1511,8 +1511,8 @@ MainView {
                     var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
                     add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
                 }
-                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.43.0") {
-                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.43.0 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.43.0-ZIP ausführen, nicht nur Click installieren."))
+                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.47.3") {
+                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.47.3 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.47.3-ZIP ausführen, nicht nur Click installieren."))
                 }
                 else if(!gpBusy && !info.usb_pending) {
                     add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
@@ -1558,6 +1558,26 @@ MainView {
             if(!devices.length && group==="bpm") add(t("No paired blood pressure monitor","Kein gekoppeltes Blutdruckmessgerät"),t("Compatible Garmin file transfer only; physical support is unverified.","Nur kompatibler Garmin-Dateitransfer; Hardware nicht verifiziert."))
             if(current && b.stage) add(t("Sync stage","Sync-Phase"),(b.stage==="activity-link-wait"?t("Listening for activity file announcements","Warte auf Aktivitäts-Dateimeldungen"):b.stage==="explore-read"?t("Reading historical activity summaries","Historische Aktivitätszusammenfassungen werden gelesen"):b.stage==="watch-sync-wait"?t("Waiting for watch sync — start sync on the watch now","Warte auf Uhrensync — jetzt Sync an der Uhr starten"):b.stage)+(b.transport?" · "+b.transport:""),"","","","ble-stage-"+group)
             if(group==="watch") {
+                var cc=b.companion_config||{}, cs=b.companion||{}
+                if(cs.commands_received) {
+                    add(t("Music command results","Musiksteuerungs-Ergebnisse"),t("Next","Weiter")+": "+(cs.next_dispatched||0)+" "+t("sent","gesendet")+" · "+(cs.next_changed||0)+" "+t("changed","gewechselt")+" · "+(cs.next_restarted||0)+" "+t("restarted","neu gestartet")+" · "+(cs.next_unchanged||0)+" "+t("unchanged","unverändert")+"\n"+t("Previous","Zurück")+": "+(cs.previous_dispatched||0)+" "+t("sent","gesendet")+" · "+(cs.previous_changed||0)+" "+t("changed","gewechselt")+" · "+(cs.previous_restarted||0)+" "+t("restarted","neu gestartet")+" · "+(cs.previous_unchanged||0)+" "+t("unchanged","unverändert")+"\n"+t("Unverified or superseded","Nicht bestätigt oder überholt")+": "+((cs.next_unverified||0)+(cs.previous_unverified||0)+(cs.next_superseded||0)+(cs.previous_superseded||0)))
+                }
+                if(cc.device) {
+                    var cst=cs.state||"waiting-device"
+                    var cLabel=cst==="connected"?t("Connected","Verbunden"):cst==="connecting"?t("Connecting","Verbindet"):cst==="paused-for-sync"?t("Paused for sync","Für Sync pausiert"):cst==="retry-wait"?t("Reconnecting","Verbindet erneut"):t("Waiting for watch","Warte auf Uhr")
+                    add(t("Companion connection · experimental","Begleitverbindung · experimentell"),cLabel+(cs.retry_seconds?" · "+cs.retry_seconds+" s":"")+(cs.error?" · "+cs.error:""))
+                    if(cc.music) {
+                        add(t("Music controls","Musiksteuerung"),(cs.music_peer?t("Watch music supported","Uhr unterstützt Musik"):t("Waiting for watch music capability","Warte auf Musikfunktion der Uhr"))+" · "+(cs.player_available?t("Player available","Player verfügbar"):t("No active compatible player","Kein kompatibler Player"))+"\n"+(cs.commands_applied||0)+" / "+(cs.commands_received||0)+" "+t("commands dispatched","Befehle gesendet"))
+                        if(cs.player_available) add(t("Music timing","Musik-Zeitangaben"),(cs.duration_available?t("Duration available","Titellänge verfügbar"):t("Duration unavailable from player","Titellänge vom Player nicht verfügbar"))+" · "+(cs.position_available?t("Position available","Position verfügbar"):t("Position unavailable from player","Position vom Player nicht verfügbar"))+(cs.position_nanoseconds?" · "+t("Nanosecond position corrected","Nanosekunden-Position korrigiert"):cs.position_unit_pending?" · "+t("Checking position units","Positionseinheiten werden geprüft"):"")+"\n"+(cs.playback_updates||0)+" "+t("playback updates","Wiedergabe-Updates")+" · "+(cs.position_advances||0)+" "+t("observed position advances","beobachtete Positionsänderungen"))
+                        add(t("Disable music controls","Musiksteuerung deaktivieren"),t("Keep companion connection","Begleitverbindung beibehalten"),"ble_music_disable",true)
+                    } else add(t("Enable music controls","Musiksteuerung aktivieren"),t("Send song metadata to this watch and allow remote media buttons","Titelinformationen an diese Uhr senden und Fernsteuerung erlauben"),"ble_music_enable",cc.device)
+                    add(t("Disconnect companion","Begleitverbindung trennen"),t("Stop reconnecting and disable music controls","Keine neue Verbindung; Musiksteuerung aus"),"ble_companion_stop",true)
+                }
+                var xp=(b.explore_progress||{}).explore_counts||{}
+                if(ownActive && present(xp.activity_references)) {
+                    var classified=(xp.snapshots||0)+(xp.cached_snapshots||0)+(xp.activities_added||0)+(xp.activities_known||0)
+                    add(t("Historical activity recovery","Historische Aktivitätswiederherstellung"),classified+" / "+xp.activity_references+" "+t("classified or saved","klassifiziert oder gespeichert")+" · "+(xp.pending_retry||0)+" "+t("pending / retry","offen / erneut versuchen")+" · "+(xp.pages||0)+" "+t("pages","Seiten"),"",{count:classified,total:xp.activity_references},"progress")
+                }
                 var diag=ownActive?b:((bl.group||"watch")==="watch"?bl:{})
                 var attempts=diag.catalog_attempts||[], attemptLines=[]
                 for(var ci=0;ci<attempts.length;ci++) {
@@ -1599,7 +1619,17 @@ MainView {
                 var ex=info.ble_explore_last||{}
                 if(ex.finished){
                     var ec=ex.explore_counts||{}
-                    add(t("ExploreSync history result","ExploreSync-Verlaufsergebnis"),fitDate(ex.finished)+" · "+(ex.error?bleMessage(ex.error):ex.status==="complete"?t("Complete","Abgeschlossen"):ex.status==="partial"?t("Partial recovery","Teilweise Wiederherstellung"):bleMessage(ex.status))+"\n"+(ex.activities_added||0)+" "+t("new derived summaries","neue abgeleitete Zusammenfassungen")+" · "+(ex.activities_known||0)+" "+t("known","bekannt")+" · "+(ec.activity_references||0)+" "+t("activity references","Aktivitätsreferenzen")+" · "+(ex.failed||0)+" "+t("invalid summaries","ungültige Zusammenfassungen"))
+                    add(t("ExploreSync history result","ExploreSync-Verlaufsergebnis"),fitDate(ex.finished)+" · "+(ex.error?bleMessage(ex.error):ex.status==="complete"?t("Complete","Abgeschlossen"):ex.status==="partial"?t("Partial recovery","Teilweise Wiederherstellung"):bleMessage(ex.status))+"\n"+(ex.activities_added||0)+" "+t("new derived summaries","neue abgeleitete Zusammenfassungen")+" · "+(ex.activities_known||0)+" "+t("known","bekannt")+" · "+(ec.activity_references||0)+" "+t("activity references","Aktivitätsreferenzen")+" · "+(ex.failed||0)+" "+t("failed / retryable","fehlgeschlagen / erneut versuchbar")+"\n"+((ec.snapshots||0)+(ec.cached_snapshots||0))+" "+t("Health Snapshots excluded","Health Snapshots ausgeschlossen")+" · "+(ec.pending_retry||0)+" "+t("pending / retry","offen / erneut versuchen")+(ex.explore_stop?" · "+ex.explore_stop:""))
+                    if(ec.track_replies) add(t("Activity references returned as tracks","Aktivitätsreferenzen als Tracks beantwortet"),(ec.track_replies||0)+" "+t("track replies","Track-Antworten")+" · "+(ec.track_derived_activities||0)+" "+t("validated derived activities","validierte abgeleitete Aktivitäten")+" · "+(ec.track_unconfirmed||0)+" "+t("unconfirmed tracks","unbestätigte Tracks"))
+                    if(ec.track_probe_lines) add(t("Alternative TRACK retrieval","Alternativer TRACK-Abruf"),(ec.track_probe_lines||0)+" "+t("probed","geprüft")+" · "+(ec.track_probe_recovered||0)+" "+t("recovered","wiederhergestellt")+" · "+(ec.track_probe_deferred||0)+" "+t("deferred","zurückgestellt"))
+                    var xl=(ex.explore_sports||[]).map(function(v){return t("Sport code","Sportcode")+" "+v.sport+": "+v.count})
+                    xl=xl.concat((ex.explore_reasons||[]).map(function(v){return v.reason+": "+v.count}))
+                    xl=xl.concat((ex.explore_parts||[]).map(function(v){return v.part+" · "+v.count+" "+t("pages","Seiten")}))
+                    xl=xl.concat((ex.explore_fields||[]).map(function(v){return v.field+" · "+v.count+" "+t("present","vorhanden")}))
+                    if(ec.fallback_lines)xl.push(t("Alternate retrieval","Alternativer Abruf")+": "+(ec.fallback_recovered||0)+" / "+ec.fallback_lines)
+                    var xa=(ex.explore_anomalies||[]).map(function(v){return v.reason+" · "+t("requested part","angeforderter Teil")+" "+v.requested+" · "+t("status","Status")+" "+v.status+" · "+t("line type","Zeilentyp")+" "+v.line_type+" · "+t("ID relation","ID-Beziehung")+" "+v.uuid_relation+" · "+t("parts","Teile")+" "+(v.parts||[]).join(", ")+(v.fallback?" · "+t("alternate","alternativ"):"")})
+                    if(xa.length)detailCard(t("ExploreSync response anomalies","ExploreSync-Antwortabweichungen"),(ec.protocol_anomalies||0)+" "+t("observations · tap for details","Beobachtungen · Details öffnen"),xa,"ble-explore-anomalies")
+                    if(xl.length)detailCard(t("ExploreSync classification and diagnostics","ExploreSync-Klassifizierung und Diagnose"),t("Tap for detailed outcomes","Details öffnen"),xl,"ble-explore-outcomes")
                 }
                 var history=info.ble_history_last||{}
                 if(history.finished){
@@ -1626,10 +1656,13 @@ MainView {
                 var watch=devices[j]
                 add(watch.name,watch.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"),"","","","paired-"+watch.id)
                 if(!active) {
+                    if(group==="watch" && (b.companion_config||{}).device!==watch.id)
+                        add(t("Enable persistent companion connection","Dauerhafte Begleitverbindung aktivieren"),t("Opt-in background link, reconnects when awake; pauses for sync","Optionale Hintergrundverbindung; verbindet bei aktivem Telefon erneut, pausiert für Sync"),"ble_companion_start",watch.id)
                     add(t("Sync over Bluetooth","Per Bluetooth synchronisieren"),watch.active_default?watch.name+" · "+t("Active Garmin session + standard activity check; may answer a clock request","Aktive Garmin-Sitzung + Standard-Aktivitätsprüfung; kann eine Uhrzeitanfrage beantworten"):watch.name,"ble_sync",watch.id)
                     add(t("Verify all Bluetooth files","Alle Bluetooth-Dateien prüfen"),watch.active_default?t("Historical recovery: check both sessions and all directory views; read summaries and supplemental files","Verlaufswiederherstellung: beide Sitzungen und alle Katalogansichten prüfen; Zusammenfassungen und Zusatzdateien lesen"):watch.name,"ble_verify",watch.id)
                     if(group==="watch") add(t("Sync activities on this connection","Aktivitäten über diese Verbindung synchronisieren"),t("Current-link request; checks activity files and listens for new file announcements for up to 60 s. Save an activity first.","Anfrage über aktuelle Verbindung; prüft Aktivitätsdateien und wartet bis zu 60 s auf Dateimeldungen. Zuerst eine Aktivität speichern."),"ble_activity_link",watch.id)
-                    if(group==="watch") add(t("Recover activity summaries (ExploreSync)","Aktivitätszusammenfassungen wiederherstellen (ExploreSync)"),t("Experimental read-only history service; may take four minutes. Saves derived summaries, not original FIT recordings.","Experimenteller Nur-Lese-Verlaufsdienst; kann vier Minuten dauern. Speichert abgeleitete Zusammenfassungen, keine Original-FIT-Aufzeichnungen."),"ble_explore_history",watch.id)
+                    if(group==="watch") add(t("Recover activity summaries (ExploreSync)","Aktivitätszusammenfassungen wiederherstellen (ExploreSync)"),t("Read-only history recovery; resumes earlier progress, up to six minutes. Saves derived summaries, not original FIT recordings.","Nur-Lese-Verlaufswiederherstellung; setzt früheren Fortschritt fort, bis zu sechs Minuten. Speichert abgeleitete Zusammenfassungen, keine Original-FIT-Aufzeichnungen."),"ble_explore_history",watch.id)
+                    if(group==="watch") add(t("Recheck ExploreSync history","ExploreSync-Verlauf erneut prüfen"),t("Reclassify all announced references for this watch. Keeps every imported FIT file.","Alle gemeldeten Referenzen dieser Uhr neu klassifizieren. Bereits importierte FIT-Dateien bleiben erhalten."),"ble_explore_recheck",watch.id)
                     if(group==="watch") add(t("Test activity transfer / recover history","Aktivitätsübertragung testen / Verlauf laden"),t("Save a short activity first. Activity-only active check; if needed, start sync on the watch during the 15 s wait. Read-only capability check.","Zuerst kurze Aktivität speichern. Nur Aktivitäten aktiv prüfen; falls nötig während 15 s Wartezeit Sync an der Uhr starten. Dateifunktionen nur lesen."),"ble_activity_test",watch.id)
                     if(group==="watch") add(t("Recover legacy activity history","Legacy-Aktivitätsverlauf wiederherstellen"),t("Alternate phone-initiated sync and supported registration channels, read-only.","Alternativer vom Telefon gestarteter Sync und unterstützte Registrierungskanäle, nur lesend."),"ble_legacy_history",watch.id)
                     if(group==="watch") add(t("Recover historical activities","Historische Aktivitäten wiederherstellen"),t("Experimental read-only FileAccess catalog and transfer. May answer a clock request. Use USB if the watch does not expose history.","Experimenteller nur lesender FileAccess-Katalog und Transfer. Kann eine Uhrzeitanfrage beantworten. USB nutzen, wenn die Uhr keinen Verlauf meldet."),"ble_history",watch.id)
@@ -1865,7 +1898,7 @@ MainView {
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
             diagnosticControls()
-            add("openExpress   /   0.43.0",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            add("openExpress   /   0.47.3",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
@@ -1989,7 +2022,7 @@ MainView {
             Item {
                 width: parent.width; height: 74*u
                 Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):page===10?t("FIT archive","FIT-Archiv"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.43.0"; color:accent; font.pixelSize:13*u }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.47.3"; color:accent; font.pixelSize:13*u }
             }
             ListView {
                 id: feed

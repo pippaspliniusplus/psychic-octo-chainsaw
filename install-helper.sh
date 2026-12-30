@@ -26,7 +26,7 @@ if systemctl --user is-active --quiet openexpress-report.service; then
 fi
 base="$HOME/.local/lib/openexpress-mtp"
 mkdir -p "$base/helper" "$base/app" "$HOME/.config/systemd/user"
-cp helper/direct.py helper/mass.py helper/watch.py helper/gpx_usb.py helper/gpx_ble.py helper/bluez.py helper/gfdi.py helper/exploresync.py helper/ble.py helper/dependencies.py helper/reports.py "$base/helper/"
+cp helper/direct.py helper/mass.py helper/watch.py helper/gpx_usb.py helper/gpx_ble.py helper/bluez.py helper/gfdi.py helper/exploresync.py helper/companion.py helper/companion_runtime.py helper/ble.py helper/dependencies.py helper/reports.py "$base/helper/"
 cp app/*.py "$base/app/"
 cat >"$HOME/.config/systemd/user/openexpress-mtp.service" <<'UNIT'
 [Unit]
@@ -48,7 +48,7 @@ systemctl --user is-active openexpress-mtp.service
 # Separate service keeps USB imports working even if Bluetooth is unavailable.
 cat >"$HOME/.config/systemd/user/openexpress-ble.service" <<'UNIT'
 [Unit]
-Description=Read Garmin activity and GPS files using compatible Bluetooth profiles (experimental)
+Description=Garmin Bluetooth sync and opt-in companion (experimental)
 [Service]
 EnvironmentFile=-%h/.local/lib/openexpress-mtp/ble.env
 ExecStart=/usr/bin/python3 -B %h/.local/lib/openexpress-mtp/helper/ble.py

@@ -34,6 +34,10 @@ CREATE INDEX IF NOT EXISTS manual_kind_recorded ON manual_measurements(kind,reco
 CREATE TABLE IF NOT EXISTS transfers(device TEXT, source TEXT, signature TEXT,
  digest TEXT, imported REAL, PRIMARY KEY(device, source));
 CREATE TABLE IF NOT EXISTS wellness_updates(digest TEXT PRIMARY KEY, refreshed INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS explore_checkpoint(
+ device TEXT NOT NULL, line TEXT NOT NULL, attempts INTEGER NOT NULL,
+ state TEXT NOT NULL, reason TEXT NOT NULL, checksum TEXT, version TEXT NOT NULL,
+ PRIMARY KEY(device,line));
 CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, label TEXT, trusted INTEGER DEFAULT 0);
 """
 

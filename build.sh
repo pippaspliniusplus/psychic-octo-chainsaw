@@ -16,6 +16,13 @@ python3 -B test_v040.py
 python3 -B test_v041.py
 python3 -B test_v042.py
 python3 -B test_v043.py
+python3 -B test_v044.py
+python3 -B test_v045.py
+python3 -B test_v046.py
+python3 -B test_v047.py
+python3 -B test_v0471.py
+python3 -B test_v0472.py
+python3 -B test_v0473.py
 python3 -B test_sports.py
 python3 -B test_health.py
 python3 -B test_wellness.py
@@ -60,7 +67,7 @@ PY
 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$tmp/control" -czf "$tmp/control.tar.gz" .
 echo 2.0 > "$tmp/debian-binary"
 echo 0.4 > "$tmp/_click-binary"
-out="$PWD/openexpress.private_0.43.0_all.click"
+out="$PWD/openexpress.private_0.47.3_all.click"
 (cd "$tmp" && ar rcD package.click debian-binary _click-binary control.tar.gz data.tar.gz && mv package.click "$out")
 # Check the actual finished archive, not just dpkg's permissive extractor.
 python3 -B test_click.py "$out"

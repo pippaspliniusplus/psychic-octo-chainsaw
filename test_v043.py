@@ -101,7 +101,7 @@ class V043(unittest.TestCase):
         r=self.run_explore(p)
         self.assertEqual(r['status'],'complete',r)
         self.assertEqual(r['activities_added'],1)
-        self.assertEqual(p.ops,[(2,0),(2,1),(1,0),(4,0),(16,0)])
+        self.assertEqual(p.ops,[(16,0),(4,0),(2,0),(2,1)])
         self.assertEqual(r['explore_counts']['deleted'],1)
         rows=mobile.scan()['rows']
         self.assertEqual(len(rows),1)
@@ -120,7 +120,9 @@ class V043(unittest.TestCase):
         self.assertEqual(mobile.scan()['rows'],[])
     def test_explore_bad_offset(self):
         r=self.run_explore(ExplorePeer(invalid=True))
-        self.assertEqual(r['error'],'bad-transfer')
+        self.assertEqual(r['status'],'partial')
+        self.assertNotIn('error',r)
+        self.assertIn({'reason':'invalid-next-offset','count':1},r['explore_reasons'])
         self.assertEqual(mobile.scan()['rows'],[])
     def test_summary_no_guessing(self):
         v=dict(start=START,end=END,timer=600,sport=17,distance=812.5)

@@ -228,21 +228,91 @@ def activity_link_report(row):
     out['announcement_counts']=fields(row.get('announcement_counts',{}),('received','candidates','invalid','other','limited'))
     return out
 
+EXPLORE_COUNTS=('digests','references','other','deleted','invalid','limited','activity_references','pages','failed','complete_lines','unsupported_methods',
+                'duplicate_references','attempted','remaining','pending_retry','bytes_received','retry_candidates','cached_activities','cached_snapshots',
+                'snapshots','sport_candidates','activities_added','activities_known','short_point_span',
+                'mixed_responses','fallback_lines','fallback_recovered','protocol_anomalies','anomalies_omitted','late_retries','track_replies','track_snapshots','track_derived_activities','track_unconfirmed','track_probe_lines','track_probe_deferred','track_probe_recovered')
+EXPLORE_ANOMALIES=frozenset((
+    'unexpected-response','malformed-response','missing-status','unexpected-status','missing-uuid',
+    'invalid-uuid-length','late-response','uuid-mismatch','missing-line-type','line-type-mismatch',
+    'summary-unavailable','missing-line','requested-part-missing','conflicting-sport','snapshot-more',
+    'more-without-points','point-offset-mismatch','invalid-next-offset','unexpected-point-page',
+    'malformed-part','points-first-response','remote-sport-unavailable','remote-statistics-unavailable',
+    'remote-points-unavailable','missing-sport','invalid-sport','missing-timer','invalid-timer','invalid-timestamps','activity-returned-track','line-type-changed','track-insufficient-evidence','track-probe-response'))
+EXPLORE_REASONS=frozenset(('invalid-reference','remote-sport-unavailable','remote-statistics-unavailable','remote-points-unavailable',
+                          'missing-sport','invalid-sport','health-snapshot','missing-statistics','missing-points','missing-timer','invalid-timer',
+                          'missing-timestamps','invalid-timestamps','line-page-limit','timer-span-mismatch','fit-encoding','fit-validation','storage-error',
+                          'summary-added','summary-known','interrupted'))|EXPLORE_ANOMALIES
+EXPLORE_STOPS=frozenset(('running','peer-finished','peer-failed','deadline','batch-limit','page-limit','byte-limit','interrupted',
+                        'explore-not-supported','explore-rejected','explore-no-response','error','partial','complete'))
+
 def explore_report(row):
-    out=fields(row,STATUS_KEYS+('status','started','finished','activities_added','activities_known','failed','explore_start_status','explore_finish_status'))
-    out['explore_counts']=fields(row.get('explore_counts',{}),('digests','references','other','deleted','invalid','limited','activity_references','pages','failed','complete_lines','unsupported_methods'))
-    out['explore_methods']=[fields(v,('method','count')) for v in row.get('explore_methods',[])[:34] if isinstance(v,dict)]
+    out=fields(row,STATUS_KEYS+('status','started','finished','activities_added','activities_known','failed','explore_start_status','explore_finish_status','recheck'))
+    counts=row.get('explore_counts',{})
+    out['explore_counts']={k:counts[k] for k in EXPLORE_COUNTS if type(counts.get(k)) is int and counts[k]>=0}
+    out['explore_methods']=[fields(v,('method','count')) for v in row.get('explore_methods',[])[:34] if isinstance(v,dict) and type(v.get('method')) is int and 0<=v['method']<=33 and type(v.get('count')) is int]
+    for key,label,allowed,limit in (('explore_reasons','reason',EXPLORE_REASONS,64),('explore_parts','part',{'sport','statistics','points','summary'},4),('explore_fields','field',{'sport','sub_sport','timer','elapsed','distance','ascent','descent','avg_speed','calories','avg_hr','avg_cadence','timestamps'},12)):
+        out[key]=[{label:v[label],'count':v['count']} for v in row.get(key,[])[:limit] if isinstance(v,dict) and isinstance(v.get(label),str) and v.get(label) in allowed and type(v.get('count')) is int and v['count']>=0]
+    out['explore_sports']=[{'sport':v['sport'],'count':v['count']} for v in row.get('explore_sports',[])[:255] if isinstance(v,dict) and type(v.get('sport')) is int and 0<=v['sport']<255 and type(v.get('count')) is int and v['count']>=0]
+    out['explore_subsports']=[{'sport':v['sport'],'sub_sport':v['sub_sport'],'count':v['count']} for v in row.get('explore_subsports',[])[:256] if isinstance(v,dict) and all(type(v.get(k)) is int and 0<=v[k]<255 for k in ('sport','sub_sport')) and type(v.get('count')) is int and v['count']>=0]
+    # Explicitly rebuild bounded response shapes. No arbitrary strings, raw
+    # protobuf bytes, identifiers, private version stamps or sample values.
+    out['explore_anomalies']=[]
+    for event in row.get('explore_anomalies',[])[:32]:
+        if not isinstance(event,dict) or not isinstance(event.get('reason'),str) or event['reason'] not in EXPLORE_ANOMALIES:continue
+        item={'reason':event['reason']}
+        for key in ('status','line_type'):
+            if type(event.get(key)) is int and -2<=event[key]<=255:item[key]=event[key]
+        if type(event.get('requested')) is int and event['requested'] in (0,1,2,4,16):item['requested']=event['requested']
+        if isinstance(event.get('uuid_relation'),str) and event['uuid_relation'] in ('absent','match','previous','other'):item['uuid_relation']=event['uuid_relation']
+        for key in ('fallback','line_present','next_offset','next_offset_forward','point_offset','point_offset_matches'):
+            if type(event.get(key)) is bool:item[key]=event[key]
+        for key,limit in (('uuid_length',256),('response_bytes',512*1024),('line_bytes',512*1024)):
+            if type(event.get(key)) is int and 0<=event[key]<=limit:item[key]=event[key]
+        for key,allowed in (('parts',(1,2,4,16)),('digest_stamps',(4,5,7,8))):
+            if isinstance(event.get(key),list):item[key]=[n for n in event[key][:4] if type(n) is int and n in allowed]
+        for key in ('envelope_layout','line_layout'):
+            if isinstance(event.get(key),list):
+                item[key]=[pair for pair in event[key][:32] if isinstance(pair,list) and len(pair)==2 and all(type(n) is int for n in pair) and 1<=pair[0]<=255 and pair[1] in (0,1,2,5)]
+        if isinstance(event.get('part_layouts'),list):
+            item['part_layouts']=[]
+            for part in event['part_layouts'][:4]:
+                if not isinstance(part,dict) or type(part.get('part')) is not int or part['part'] not in (1,2,4,16) or type(part.get('bytes')) is not int or not 0<=part['bytes']<=512*1024:continue
+                layout=part.get('layout',[])
+                if not isinstance(layout,list):layout=[]
+                item['part_layouts'].append(dict(part=part['part'],bytes=part['bytes'],layout=[pair for pair in layout[:32] if isinstance(pair,list) and len(pair)==2 and all(type(n) is int for n in pair) and 1<=pair[0]<=255 and pair[1] in (0,1,2,5)]))
+        out['explore_anomalies'].append(item)
+    if row.get('explore_stop') in EXPLORE_STOPS:out['explore_stop']=row['explore_stop']
     return out
 
+def companion_report(row):
+    # Rebuild a strictly allowlisted structural report. Music titles,
+    # player identity, local/remote device IDs and raw messages never export.
+    if not isinstance(row,dict):return {}
+    result={}
+    if row.get('state') in ('disabled','paused','paused-for-sync','connecting','connected','disconnected','waiting-device','retry-wait'):result['state']=row['state']
+    if row.get('error') in ('media-bus-unavailable','link-lost','link-timeout','service-timeout','timeout','authentication','unsupported-protocol','busy-watch','registration-rejected','bad-frame','bad-transfer','bluetooth-error'):result['error']=row['error']
+    if row.get('last_error') in ('media-bus-unavailable','link-lost','link-timeout','service-timeout','timeout','authentication','unsupported-protocol','busy-watch','registration-rejected','bad-frame','bad-transfer','bluetooth-error'):result['last_error']=row['last_error']
+    for k in ('music_enabled','music_peer','player_available','duration_available','position_available','position_advancing','position_nanoseconds','position_unit_pending'):
+        if type(row.get(k)) is bool:result[k]=row[k]
+    command_keys=tuple(label+'_'+suffix for label in ('play_pause','next','previous','volume_up','volume_down','play','pause') for suffix in ('received','dispatched','failed','rate_limited'))
+    track_keys=tuple(label+'_'+suffix for label in ('next','previous') for suffix in ('changed','restarted','unchanged','unverified','superseded'))
+    for k in ('connections','connection_attempts','disconnects','consecutive_failures','retry_seconds','connect_ms','first_metadata_ms','capability_queries','commands_received','commands_applied','commands_failed','unsupported_commands','rate_limited','metadata_updates','media_errors','media_signals','media_owner_changes','media_player_changes','media_seek_signals','duration_direct_reads','duration_available_samples','duration_missing_samples','position_direct_reads','position_direct_unavailable','position_getall_fallback','position_missing_samples','position_positive_samples','position_zero_samples','position_advances','track_metadata_updates','playback_updates','duration_sent','position_sent','music_update_ack_ok','music_update_ack_error','position_out_of_range','position_nanosecond_samples','position_nanosecond_confirmations','position_microsecond_confirmations','rate_default_samples','metadata_text_padded_fields','metadata_text_padded_updates')+command_keys+track_keys:
+        if type(row.get(k)) is int and 0<=row[k]<=1000000000:result[k]=row[k]
+    return result
+
 def snapshot(db):
-    return dict(schema=5,app_version='0.43.0',exported_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
+    return dict(schema=11,app_version='0.47.3',exported_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
                 privacy='Structural metadata only; excludes filenames, identifiers, path names, FIT sample times and values.',
                 usb=report_sync(get(db,'last',{})),bluetooth=report_sync(get(db,'ble_last',{})),
                 usb_live=fields(get(db,'live',{}),STATUS_KEYS+('phase','error_class','errno','exit_code')),
                 usb_attempt=fields(usb_jobs.status(db),('mode','code','error','requested','started','finished','finished_import','transport','helper_build','phase','backend','count','total','added','error_class','errno','exit_code')),
                 bluetooth_live=fields(get(db,'ble_live',{}),STATUS_KEYS+('link_connected','services_resolved')),
+                bluetooth_companion=companion_report(get(db,'ble_live',{}).get('companion',{})),
+                bluetooth_companion_last=companion_report(get(db,'ble_companion_last',{})),
                 bluetooth_activity_link=activity_link_report(get(db,'ble_activity_link_last',{})),
                 bluetooth_explore=explore_report(get(db,'ble_explore_last',{})),
+                bluetooth_explore_live=explore_report(get(db,'ble_live',{}).get('explore_progress') or {}),
                 bluetooth_activity_test=report_sync(get(db,'ble_activity_test_last',{})),
                 bluetooth_legacy_history=report_sync(get(db,'ble_legacy_history_last',{})),
                 bluetooth_history=history_report(get(db,'ble_history_last',{})),

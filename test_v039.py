@@ -25,8 +25,8 @@ class V039(unittest.TestCase):
         summary=self.entry('Summary','old.fit',activity(20))
         metric=fitfile(44,*[message(n,[(0,2,b'\x11')]) for n in (241,281,339)])
         metric2=fitfile(44,*[message(n,[(0,2,b'\x12')]) for n in (241,281)])
-        a=self.entry('Metrics','GCT00509.fit',metric)
-        b=self.entry('Metrics','GCSN5639.fit',metric2)
+        a=self.entry('Metrics','example-metrics-a.fit',metric)
+        b=self.entry('Metrics','example-metrics-b.fit',metric2)
         entries=[summary,a,b]+[self.entry('Sports',f'S{i}.fit',fitfile(3,message(12,[(0,2,b'\x01')]))) for i in range(63)]
         entries += [self.entry('Device',f'D{i}.fit',fitfile(58,message(162,[(0,2,b'\x01')]))) for i in range(35)]
         entries += [self.entry('Activity','bad.fit',activity()[:-2]+b'xx')]
