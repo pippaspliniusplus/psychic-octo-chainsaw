@@ -643,10 +643,46 @@ def state():
         ble.pop('heartbeat',None)
         ble['pending']=bool(get(db,'ble_request'))
         ble['companion_config']=get(db,'ble_companion',{})
+        ble['weather_test']=diagnostics.weather_test_report(get(db,'ble_weather_test_last',{}))
         return dict(live=live,usb_attempt=usb_jobs.status(db),usb_pending=bool(get(db,'request')),ble=ble,ble_last=get(db,'ble_last',{}),ble_probe_last=get(db,'ble_probe_last',{}),ble_history_last=get(db,'ble_history_last',{}),ble_legacy_history_last=get(db,'ble_legacy_history_last',{}),ble_activity_test_last=get(db,'ble_activity_test_last',{}),ble_activity_link_last=get(db,'ble_activity_link_last',{}),ble_explore_last=get(db,'ble_explore_last',{}),export_last=get(db,'export_last',{}),report_export=report_export.status(db),diagnostics_export=diagnostics.status(db),gpx=gpx.status(db),gpx_ble=gpx.ble_status(db),prefs=get(db,'prefs',{}),
                     trusted=[dict(id=i,label=l) for i,l in db.execute('SELECT id,label FROM devices WHERE trusted=1')],
                     free=round(shutil.disk_usage(DATA).free/2**30,2),
                     revision=get(db,'revision',0),last=get(db,'last',{}))
+
+COMPANION_FLAGS=('music','calls','weather','music_resume','music_resume_sms','weather_request_only','weather_fit_forecast_dates','weather_proactive_location')
+
+def companion_flags(cfg):
+    # Only boolean feature choices, never a transient test authorization.
+    flags={k:cfg[k] for k in COMPANION_FLAGS if type(cfg.get(k)) is bool}
+    for k in ('music','calls','weather'):flags.setdefault(k,False)
+    return flags
+
+def saved_companion(db,device):
+    saved=get(db,'ble_companion_saved',{})
+    cfg=saved.get(device,{}) if isinstance(saved,dict) else {}
+    return companion_flags(cfg if isinstance(cfg,dict) else {})
+
+def save_companion(db,cfg):
+    if not isinstance(cfg,dict) or not isinstance(cfg.get('device'),str) or not cfg['device']:return
+    saved=get(db,'ble_companion_saved',{})
+    if not isinstance(saved,dict):saved={}
+    saved[cfg['device']]=companion_flags(cfg)
+    put(db,'ble_companion_saved',saved)
+
+def cancel_weather_test(db,cfg):
+    token=cfg.pop('weather_test',None)
+    last=diagnostics.weather_test_report(get(db,'ble_weather_test_last',{}))
+    if token and last.get('requested_utc_ms')==token and last.get('result') in ('queued','running'):
+        last.update(result='cancelled',phase='finished',reason='settings-changed',finished_utc_ms=int(time.time()*1000))
+        put(db,'ble_weather_test_last',last)
+
+def companion_config_event(db,action,cfg):
+    # No watch identifier, caller, player name, titles or private settings.
+    events=get(db,'ble_companion_config_events',[])
+    if not isinstance(events,list):events=[]
+    events=events[-31:]+[dict(action=action,utc_ms=int(time.time()*1000),
+                             active=bool(cfg.get('device')),**companion_flags(cfg))]
+    put(db,'ble_companion_config_events',events)
 
 def change(key,value):
     with database() as db:
@@ -663,22 +699,71 @@ def change(key,value):
                 return False
             put(db,'export_last',{'id':value,'code':'export-pending'})
             put(db,'export_request',[value,time.time()])
-        elif key in ('ble_companion_start','ble_companion_stop','ble_music_enable','ble_music_disable'):
+        elif key in ('ble_music_resume','ble_music_resume_sms'):
+            cfg=get(db,'ble_companion',{})
+            if (not isinstance(cfg,dict) or not cfg.get('device') or cfg.get('music') is not True
+                    or cfg.get('calls') is not True or type(value) is not bool):return False
+            cfg[key.removeprefix('ble_')]=value
+            put(db,'ble_companion',cfg);save_companion(db,cfg)
+            companion_config_event(db,('sms-resume-enabled' if value else 'sms-resume-disabled') if key=='ble_music_resume_sms' else ('resume-enabled' if value else 'resume-disabled'),cfg)
+        elif key=='ble_weather_test':
+            cfg=get(db,'ble_companion',{})
+            ble=get(db,'ble_live',{})
+            if (not isinstance(cfg,dict) or not cfg.get('device') or cfg.get('weather') is not True
+                    or value!=cfg['device'] or time.time()-ble.get('heartbeat',0)>STALE
+                    or not any(d.get('id')==value and (d.get('group') or device_group(d.get('name')))=='watch' and fit_sync_device(d) for d in ble.get('devices',[]))):
+                return False
+            now=int(time.time()*1000)
+            last=diagnostics.weather_test_report(get(db,'ble_weather_test_last',{}))
+            if last.get('result') in ('queued','running') and 0<=now-last.get('requested_utc_ms',0)<120000:return False
+            token=max(now,last.get('requested_utc_ms',0)+1)
+            cfg['weather_test']=token
+            put(db,'ble_companion',cfg)
+            put(db,'ble_weather_test_last',dict(requested_utc_ms=token,result='queued',phase='queued',location='pending',fit='pending'))
+            companion_config_event(db,'weather-test-requested',cfg)
+        elif key in ('ble_weather_request_only','ble_weather_fit_forecast_dates','ble_weather_proactive_location'):
+            cfg=get(db,'ble_companion',{})
+            if not isinstance(cfg,dict) or not cfg.get('device') or cfg.get('weather') is not True or type(value) is not bool:return False
+            cancel_weather_test(db,cfg)
+            cfg[key.removeprefix('ble_')]=value
+            put(db,'ble_companion',cfg)
+            save_companion(db,cfg)
+            companion_config_event(db,key.removeprefix('ble_').replace('_','-'),cfg)
+        elif key in ('ble_companion_start','ble_companion_stop','ble_music_enable','ble_music_disable','ble_calls_enable','ble_calls_disable','ble_weather_enable','ble_weather_disable'):
             cfg=get(db,'ble_companion',{})
             if not isinstance(cfg,dict):cfg={}
             if key=='ble_companion_stop':
+                save_companion(db,cfg)
+                cancel_weather_test(db,cfg)
                 put(db,'ble_companion',{})
+                companion_config_event(db,'companion-stopped',{})
                 return True
-            if key=='ble_music_disable':
-                cfg['music']=False
+            if key in ('ble_music_disable','ble_calls_disable','ble_weather_disable'):
+                if not cfg.get('device'):return False
+                cancel_weather_test(db,cfg)
+                cfg[key.split('_')[1]]=False
+                if key=='ble_weather_disable':cfg.pop('weather_proactive_location',None)
+                if key in ('ble_music_disable','ble_calls_disable'):
+                    cfg.pop('music_resume',None);cfg.pop('music_resume_sms',None)
                 put(db,'ble_companion',cfg)
+                save_companion(db,cfg)
+                companion_config_event(db,key.removeprefix('ble_').replace('_','-'),cfg)
                 return True
             ble=get(db,'ble_live',{})
             if time.time()-ble.get('heartbeat',0)>STALE or not isinstance(value,str) or not any(d.get('id')==value and (d.get('group') or device_group(d.get('name')))=='watch' and fit_sync_device(d) for d in ble.get('devices',[])):
                 return False
-            if key=='ble_music_enable' and cfg.get('device')!=value:
+            if key in ('ble_music_enable','ble_calls_enable','ble_weather_enable') and cfg.get('device')!=value:
                 return False
-            put(db,'ble_companion',dict(device=value,music=(key=='ble_music_enable' or (cfg.get('device')==value and cfg.get('music') is True))))
+            if cfg.get('device')==value and key=='ble_companion_start':return True
+            save_companion(db,cfg)
+            cancel_weather_test(db,cfg)
+            if cfg.get('device')!=value:
+                cfg=saved_companion(db,value)
+            cfg=dict(device=value,**companion_flags(cfg))
+            if key in ('ble_music_enable','ble_calls_enable','ble_weather_enable'):cfg[key.split('_')[1]]=True
+            put(db,'ble_companion',cfg)
+            save_companion(db,cfg)
+            companion_config_event(db,'companion-restored' if key=='ble_companion_start' else key.removeprefix('ble_').replace('_','-'),cfg)
         elif key in ('ble_sync','ble_verify','ble_recovery','ble_standard','ble_fileaccess_probe','ble_history','ble_legacy_history','ble_activity_test','ble_activity_link','ble_explore_history','ble_explore_recheck','ble_auto','ble_stop_auto'):
             if key=='ble_stop_auto':
                 put(db,'ble_auto',None)

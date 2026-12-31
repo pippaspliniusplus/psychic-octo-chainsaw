@@ -94,8 +94,12 @@ class BlueZ:
         self.bus=dbus.SystemBus()
     def interface(self,path,interface):
         return self.dbus.Interface(self.bus.get_object('org.bluez',path),interface)
-    def objects(self):
-        return self.interface('/','org.freedesktop.DBus.ObjectManager').GetManagedObjects(timeout=8)
+    def objects(self,priority=None):
+        if priority is None:return self.interface('/','org.freedesktop.DBus.ObjectManager').GetManagedObjects(timeout=8)
+        # When a call-enabled companion is active, don't stall the notification
+        # channel during a full ObjectManager enumeration. This is read-only.
+        obj=self.bus.get_object('org.bluez','/',introspect=False)
+        return priority(self.dbus.Interface(obj,'org.freedesktop.DBus.ObjectManager').GetManagedObjects,timeout=8)
     def candidates(self,include_unpaired_gps=False,objects=None):
         if objects is None:objects=self.objects()
         powered=any(p.get(ADAPTER,{}).get('Powered',False) for p in objects.values())
@@ -562,6 +566,8 @@ class BlueZ:
                 transport=Transport(self,r,t,ml,tick,control_rx=control_rx,trace=trace,
                                     tx_mode=tx_mode,rx_mode=rx_mode,
                                     link_check=lambda:bool(props.Get(DEVICE,"Connected",timeout=5) and props.Get(DEVICE,"Paired",timeout=5)))
+                transport.priority_link_check=lambda run:bool(run(props.Get,DEVICE,"Connected",timeout=5)
+                                                               and run(props.Get,DEVICE,"Paired",timeout=5))
                 info=dict(stage='subscribe',transport='ml-rx' if control_rx else ('ml-tx' if ml else 'legacy'),
                           notify_uuid=rx,write_uuid=tx,data_write_mode=tx_mode)
                 if ml:info.update(registration_write_mode=rx_mode if control_rx else tx_mode)

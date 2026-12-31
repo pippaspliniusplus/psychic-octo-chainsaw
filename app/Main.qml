@@ -1511,8 +1511,8 @@ MainView {
                     var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
                     add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
                 }
-                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.47.3") {
-                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.47.3 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.47.3-ZIP ausführen, nicht nur Click installieren."))
+                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.50.1") {
+                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.50.1 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.50.1-ZIP ausführen, nicht nur Click installieren."))
                 }
                 else if(!gpBusy && !info.usb_pending) {
                     add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
@@ -1562,16 +1562,99 @@ MainView {
                 if(cs.commands_received) {
                     add(t("Music command results","Musiksteuerungs-Ergebnisse"),t("Next","Weiter")+": "+(cs.next_dispatched||0)+" "+t("sent","gesendet")+" · "+(cs.next_changed||0)+" "+t("changed","gewechselt")+" · "+(cs.next_restarted||0)+" "+t("restarted","neu gestartet")+" · "+(cs.next_unchanged||0)+" "+t("unchanged","unverändert")+"\n"+t("Previous","Zurück")+": "+(cs.previous_dispatched||0)+" "+t("sent","gesendet")+" · "+(cs.previous_changed||0)+" "+t("changed","gewechselt")+" · "+(cs.previous_restarted||0)+" "+t("restarted","neu gestartet")+" · "+(cs.previous_unchanged||0)+" "+t("unchanged","unverändert")+"\n"+t("Unverified or superseded","Nicht bestätigt oder überholt")+": "+((cs.next_unverified||0)+(cs.previous_unverified||0)+(cs.next_superseded||0)+(cs.previous_superseded||0)))
                 }
+                var wt=b.weather_test||{}
+                var testBusy=wt.result==="queued"||wt.result==="running"
+                var testLabels={"queued":t("Queued","Vorgemerkt"),"running":t("In progress","Läuft"),"acknowledged":t("FIT transfer acknowledged · display not verified","FIT-Übertragung bestätigt · Anzeige nicht geprüft"),"failed":t("Test incomplete","Test unvollständig"),"cancelled":t("Cancelled","Abgebrochen")}
+                var outcomeLabels={"pending":t("Pending","Ausstehend"),"sent":t("Sent","Gesendet"),"sending":t("Sending","Wird gesendet"),"acknowledged":t("Acknowledged","Bestätigt"),"rejected":t("Rejected","Abgelehnt"),"timeout":t("Timed out","Zeitüberschreitung"),"unsupported":t("Not advertised","Nicht angekündigt"),"unavailable":t("Unavailable","Nicht verfügbar")}
+                if(wt.requested_utc_ms) {
+                    var testBody=(testLabels[wt.result]||wt.result)+" · "+new Date(wt.requested_utc_ms).toLocaleTimeString()
+                    if(testBusy) testBody+=" · "+(wt.phase||"")
+                    if(wt.reason) testBody+=" · "+wt.reason
+                    testBody+="\n"+t("Location","Standort")+": "+(outcomeLabels[wt.location]||wt.location||"—")+" · "+t("FIT","FIT")+": "+(outcomeLabels[wt.fit]||wt.fit||"—")
+                    testBody+="\n"+t("Definition / data ACKs","Definitions- / Datenbestätigungen")+": "+(wt.weather_definition_acks||0)+" / "+(wt.weather_data_acks||0)
+                    add(t("Last weather synchronization test","Letzter Wetter-Synchronisationstest"),testBody,"","","","weather-test-result")
+                }
                 if(cc.device) {
                     var cst=cs.state||"waiting-device"
                     var cLabel=cst==="connected"?t("Connected","Verbunden"):cst==="connecting"?t("Connecting","Verbindet"):cst==="paused-for-sync"?t("Paused for sync","Für Sync pausiert"):cst==="retry-wait"?t("Reconnecting","Verbindet erneut"):t("Waiting for watch","Warte auf Uhr")
-                    add(t("Companion connection · experimental","Begleitverbindung · experimentell"),cLabel+(cs.retry_seconds?" · "+cs.retry_seconds+" s":"")+(cs.error?" · "+cs.error:""))
+                    add(t("Companion connection · experimental","Begleitverbindung · experimentell"),cLabel+(cs.retry_seconds?" · "+cs.retry_seconds+" s":"")+(cs.error?" · "+cs.error:"")+(cs.connected_seconds?"\n"+t("Connected for","Verbunden seit")+" "+Math.floor(cs.connected_seconds/60)+" min":"")+((cs.link_failures||cs.intentional_disconnects)?"\n"+t("Unexpected / intentional disconnects","Unerwartete / geplante Trennungen")+": "+(cs.link_failures||0)+" / "+(cs.intentional_disconnects||0):""))
+                    var on=t("On","An"), off=t("Off","Aus")
+                    var featureSummary=t("Music","Musik")+": "+(cc.music?on:off)+" · "+t("Calls","Anrufe")+": "+(cc.calls?on:off)+" · "+t("Weather","Wetter")+": "+(cc.weather?on:off)
+                    if(!cc.music&&!cc.calls&&!cc.weather) featureSummary+="\n"+t("No companion services enabled. Enable the features below.","Keine Funktionen aktiviert. Gewünschte Funktionen unten einschalten.")
+                    add(t("Companion services","Begleitfunktionen"),featureSummary,"","","","companion-features")
+                    if(cc.weather) {
+                        add(t("Test weather synchronization","Wetter-Synchronisation testen"),
+                            testBusy?t("Test in progress; wait for its result","Test läuft; auf Ergebnis warten"):t("Send cached location, allow a short settling interval, then send FIT forecast. Normal settings are preserved.","Gespeicherten Standort senden, kurz warten, dann FIT-Vorhersage senden. Normale Einstellungen bleiben erhalten."),
+                            testBusy?"":"ble_weather_test",cc.device,"","weather-test-action")
+                        if(!wt.requested_utc_ms) add(t("Weather test result","Wetter-Testergebnis"),t("No dedicated test recorded yet. Regular weather transfers are counted separately.","Noch kein eigener Test aufgezeichnet. Reguläre Wetterübertragungen werden getrennt gezählt."))
+                    }
+                    if(cc.music&&cc.calls) {
+                        add(t("Resume music after calls","Musik nach Anrufen fortsetzen"),
+                            (cc.music_resume===true?on:off)+" · "+t("Prefer native recovery; wait at least 12 seconds after calls. Correlate delayed SMS signals for up to 15 seconds after a verified post-call pause.","Natürliche Fortsetzung bevorzugen; nach Anrufen mindestens 12 Sekunden warten. Verzögerte SMS-Signale bis 15 Sekunden nach einer bestätigten Pause berücksichtigen."),
+                            "ble_music_resume",cc.music_resume!==true,"","music-resume-toggle")
+                        add(t("Resume music after standalone SMS","Musik nach einzelnen SMS fortsetzen"),
+                            (cc.music_resume_sms===true?on:off)+" · "+t("Optional recovery after a detected SMS interrupts playing music. Only arrival time is used.","Optionale Fortsetzung nach einer erkannten SMS-Unterbrechung. Nur der Eingangszeitpunkt wird verwendet."),
+                            "ble_music_resume_sms",cc.music_resume_sms!==true,"","sms-resume-toggle")
+                        if(cc.music_resume===true||cc.music_resume_sms===true) {
+                            add(t("SMS interruption detection","SMS-Unterbrechungserkennung"),t("Signal listener","Signalüberwachung")+": "+(cs.sms_signal_state||"disabled")+" · "+t("SMS signals observed","Beobachtete SMS-Signale")+": "+(cs.sms_signals_received||0))
+                            if(cs.music_resume_delayed_state&&cs.music_resume_delayed_state!=="idle")
+                                add(t("Delayed SMS recovery","Verzögerte SMS-Fortsetzung"),(cs.music_resume_delayed_state||"")+" · "+t("Correlated","Zugeordnet")+": "+(cs.music_resume_delayed_sms_correlated||0)+(cs.music_resume_delayed_sms_ms!==undefined?" · "+(cs.music_resume_delayed_sms_ms/1000).toFixed(1)+" s":""))
+                            add(t("Music resumption","Musik-Fortsetzung"),
+                            t("Call lifecycle","Anrufstatus")+": "+(cs.call_lifecycle_busy===true?t("Call in progress","Anruf läuft"):cs.call_lifecycle_busy===false?t("No active call","Kein aktiver Anruf"):t("Unknown","Unbekannt"))+" · "+(cs.music_resume_state||"idle")+"\n"+t("Play attempts / observed / stable","Startversuche / beobachtet / stabil")+": "+(cs.music_resume_attempted||0)+" / "+(cs.music_resume_observed||0)+" / "+(cs.music_resume_stable||0)+"\n"+t("Status-only / interrupted","Nur Status / unterbrochen")+": "+(cs.music_resume_stable_status_only||0)+" / "+(cs.music_resume_interrupted||0)+(cs.music_resume_last_result?" · "+cs.music_resume_last_result:"")+(cs.music_resume_stability_ms!==undefined?" · "+(cs.music_resume_stability_ms/1000).toFixed(1)+" s":"")+(cs.music_resume_cause?"\n"+t("Recovery trigger","Auslöser")+": "+cs.music_resume_cause:""))
+                        }
+                    }
                     if(cc.music) {
                         add(t("Music controls","Musiksteuerung"),(cs.music_peer?t("Watch music supported","Uhr unterstützt Musik"):t("Waiting for watch music capability","Warte auf Musikfunktion der Uhr"))+" · "+(cs.player_available?t("Player available","Player verfügbar"):t("No active compatible player","Kein kompatibler Player"))+"\n"+(cs.commands_applied||0)+" / "+(cs.commands_received||0)+" "+t("commands dispatched","Befehle gesendet"))
                         if(cs.player_available) add(t("Music timing","Musik-Zeitangaben"),(cs.duration_available?t("Duration available","Titellänge verfügbar"):t("Duration unavailable from player","Titellänge vom Player nicht verfügbar"))+" · "+(cs.position_available?t("Position available","Position verfügbar"):t("Position unavailable from player","Position vom Player nicht verfügbar"))+(cs.position_nanoseconds?" · "+t("Nanosecond position corrected","Nanosekunden-Position korrigiert"):cs.position_unit_pending?" · "+t("Checking position units","Positionseinheiten werden geprüft"):"")+"\n"+(cs.playback_updates||0)+" "+t("playback updates","Wiedergabe-Updates")+" · "+(cs.position_advances||0)+" "+t("observed position advances","beobachtete Positionsänderungen"))
                         add(t("Disable music controls","Musiksteuerung deaktivieren"),t("Keep companion connection","Begleitverbindung beibehalten"),"ble_music_disable",true)
                     } else add(t("Enable music controls","Musiksteuerung aktivieren"),t("Send song metadata to this watch and allow remote media buttons","Titelinformationen an diese Uhr senden und Fernsteuerung erlauben"),"ble_music_enable",cc.device)
-                    add(t("Disconnect companion","Begleitverbindung trennen"),t("Stop reconnecting and disable music controls","Keine neue Verbindung; Musiksteuerung aus"),"ble_companion_stop",true)
+                    if(cc.calls) {
+                        add(t("Incoming calls · experimental","Anrufe · experimentell"),(cs.call_backend_available?t("Phone service available","Telefondienst verfügbar"):t("Waiting for phone service","Warte auf Telefondienst"))+(cs.call_backend_issue?" · "+cs.call_backend_issue:"")+" · "+(cs.call_subscribed?t("Watch subscribed","Uhr angemeldet"):t("Waiting for watch subscription","Warte auf Anmeldung der Uhr"))+(cs.call_ringing?" · "+t("Call notification sent","Anrufmeldung gesendet"):"")+"\n"+t("Accept / decline sent","Annehmen / Ablehnen gesendet")+": "+(cs.call_accept_dispatched||0)+" / "+(cs.call_reject_dispatched||0))
+                        add(t("Call outcomes","Anrufergebnisse"),t("Accept / decline observed","Annehmen / Ablehnen beobachtet")+": "+(cs.call_accept_observed||0)+" / "+(cs.call_reject_observed||0)+"\n"+t("Method reply errors / unverified outcomes","Methodenfehler / unbestätigte Ergebnisse")+": "+(cs.call_method_errors||0)+" / "+(cs.call_action_unverified||0))
+                        var cl=cs.call_latency||{}
+                        var callTiming=cs.call_signal_listening?t("Signal listener active, polling fallback","Signalüberwachung aktiv, Abfrage als Rückfall"):t("Polling fallback","Abfrage als Rückfall")
+                        if(cl.signal_to_detect) callTiming+="\n"+t("Signal to detection","Signal bis Erkennung")+": "+cl.signal_to_detect.last_ms+" ms"
+                        if(cl.detect_to_update) callTiming+="\n"+t("Detection to Bluetooth update","Erkennung bis Bluetooth-Meldung")+": "+cl.detect_to_update.last_ms+" ms"
+                        if(cl.detect_to_attributes_ack) callTiming+="\n"+t("Detection to watch data acknowledgement","Erkennung bis Datenbestätigung der Uhr")+": "+cl.detect_to_attributes_ack.last_ms+" ms"
+                        add(t("Call delivery timing","Anruf-Übertragungszeiten"),callTiming)
+                        add(t("Disable call controls","Anrufsteuerung deaktivieren"),t("Keep music controls and companion connection","Musiksteuerung und Begleitverbindung beibehalten"),"ble_calls_disable",true)
+                    } else add(t("Enable call controls","Anrufsteuerung aktivieren"),t("Allow accepting or declining incoming cellular calls. No caller ID or call audio.","Eingehende Mobilfunkanrufe annehmen oder ablehnen. Keine Anrufer-ID oder Gesprächsaudios."),"ble_calls_enable",cc.device)
+                    if(cc.weather) {
+                        var requestOnly=cc.weather_request_only!==false, forecastDates=cc.weather_fit_forecast_dates!==false
+                        var locationPush=cc.weather_proactive_location===true
+                        add(t("Weather delivery mode","Wetter-Übertragungsmodus"),requestOnly?t("Request only · tap for automatic FIT push","Nur auf Anfrage · antippen für automatisches FIT"):t("Automatic FIT push · tap for request only","Automatisches FIT · antippen für nur auf Anfrage"),"ble_weather_request_only",!requestOnly)
+                        add(t("FIT daily forecast timestamp","FIT-Zeitstempel Tagesvorhersage"),forecastDates?t("Forecast date · tap for compatibility mode","Vorhersagedatum · antippen für Kompatibilitätsmodus"):t("Observation time · tap for forecast date","Beobachtungszeit · antippen für Vorhersagedatum"),"ble_weather_fit_forecast_dates",!forecastDates)
+                        add(t("Proactive phone location · experimental","Proaktiver Telefonstandort · experimentell"),(locationPush?t("On · one cached location after connection","An · ein gespeicherter Standort nach Verbindung"):t("Off · tap to send cached location once after connection","Aus · antippen für einmaliges Senden nach Verbindung"))+"\n"+t("Not live GPS; changing mode briefly reconnects","Kein Live-GPS; Moduswechsel verbindet kurz neu"),"ble_weather_proactive_location",!locationPush)
+                        var weatherState=cs.weather_transfer_state||"waiting-peer"
+                        var weatherLabels={"waiting-peer":t("Waiting for watch capability","Warte auf Wetterfunktion der Uhr"),"waiting-source":t("Waiting for fresh current-location forecast","Warte auf frische Standortvorhersage"),"waiting-cache":t("Refreshing weather cache","Wettercache wird neu gelesen"),"request-queued":t("Weather request queued","Wetteranfrage vorgemerkt"),"activating":t("Enabling weather on watch","Wetter auf Uhr aktivieren"),"activation-failed":t("Weather activation not confirmed","Wetteraktivierung nicht bestätigt"),"waiting-request":t("Waiting for weather request from watch","Warte auf Wetteranfrage der Uhr"),"sending":t("Sending weather","Wetter wird gesendet"),"acknowledged":t("Transfer acknowledged","Übertragung bestätigt"),"rejected":t("Watch rejected transfer","Uhr hat Übertragung abgelehnt"),"timeout":t("Watch acknowledgement timed out","Zeitüberschreitung der Uhrbestätigung"),"source-changed":t("Source changed during transfer","Quelle während Übertragung geändert"),"disabled":t("Disabled","Deaktiviert")}
+                        add(t("Weather sync · experimental","Wetter-Sync · experimentell"),(cs.weather_source_available?t("Current-location forecast available","Standortvorhersage verfügbar"):t("Open Weather and refresh current location","Wetter öffnen und aktuellen Standort aktualisieren"))+(cs.weather_source_issue?" · "+cs.weather_source_issue:"")+"\n"+(weatherLabels[weatherState]||weatherState)+" · "+(cs.weather_transfers_completed||0)+" "+t("acknowledged transfers (display not verified)","bestätigte Übertragungen (Anzeige nicht geprüft)"))
+                        var activationLabels={"not-sent":t("Waiting to enable weather","Warte auf Wetteraktivierung"),"waiting":t("Waiting for setting acknowledgement","Warte auf Einstellungsbestätigung"),"acknowledged":t("Weather enable acknowledged","Wetteraktivierung bestätigt"),"rejected":t("Watch rejected weather enable","Uhr lehnt Wetteraktivierung ab"),"unexpected-reply":t("Unexpected setting reply","Unerwartete Einstellungsantwort"),"extended-reply":t("Extended setting reply; requests only","Erweiterte Einstellungsantwort; nur Anfragen"),"timeout":t("No setting acknowledgement","Keine Einstellungsbestätigung"),"disabled":t("Disabled","Deaktiviert")}
+                        var readyLabels={"not-observed":t("Not observed","Nicht beobachtet"),"acknowledged":t("Acknowledged","Bestätigt"),"rejected":t("Rejected","Abgelehnt")}
+                        var activation=cs.weather_activation_state||"not-sent"
+                        add(t("Weather activation","Wetteraktivierung"),(activationLabels[activation]||activation)+(cs.weather_activation_reply?" · "+cs.weather_activation_reply:"")+(cs.weather_activation_reply_shape?" · "+cs.weather_activation_reply_shape:"")+"\n"+t("Sync ready","Sync-Bereitschaft")+": "+(readyLabels[cs.weather_sync_ready_state||"not-observed"])+" · "+(cs.weather_activation_acks||0)+" / "+(cs.weather_activation_sent||0)+"\n"+t("Watch requests accepted","Uhranfragen angenommen")+": "+(cs.weather_requests_accepted||0)+" / "+(cs.weather_requests_received||0)+" · "+t("Request-only transfers","Übertragungen auf Anfrage")+": "+(cs.weather_request_transfers||0))
+                        if(cs.weather_peer_capabilities_known) {
+                            var weatherCaps=[]
+                            if(cs.weather_peer_legacy)weatherCaps.push("FIT")
+                            if(cs.weather_peer_ciq_http)weatherCaps.push("Connect IQ HTTP")
+                            if(cs.weather_peer_raw_http)weatherCaps.push("Raw HTTP")
+                            if(cs.weather_peer_oauth)weatherCaps.push("OAuth")
+                            if(cs.weather_peer_oauth2)weatherCaps.push("OAuth2")
+                            if(cs.weather_peer_generic_credentials)weatherCaps.push(t("Credentials","Zugangsdaten"))
+                            if(cs.weather_peer_location_update||cs.weather_peer_location_provider)weatherCaps.push(t("Location updates","Standortaktualisierungen"))
+                            add(t("Watch weather capabilities","Wetterfunktionen der Uhr"),weatherCaps.length?weatherCaps.join(" · "):t("No relevant capabilities advertised","Keine relevanten Funktionen angekündigt"))
+                        }
+                        add(t("Local HTTP weather · experimental","Lokales HTTP-Wetter · experimentell"),t("Raw HTTP requests / successful ACKs","Raw HTTP Anfragen / Erfolgsbestätigungen")+": "+(cs.weather_http_raw_requests||0)+" / "+(cs.weather_http_raw_success_acks||0)+"\n"+t("Connect IQ requests / successful ACKs","Connect IQ Anfragen / Erfolgsbestätigungen")+": "+(cs.weather_http_ciq_requests||0)+" / "+(cs.weather_http_ciq_success_acks||0)+"\n"+t("Unsupported GDI / other endpoints","Nicht unterstützte GDI / andere Endpunkte")+": "+(cs.weather_gdi_unsupported||0)+" / "+(cs.weather_http_endpoint_refused||0)+"\n"+t("Weather download items / reads","Wetter-Downloadobjekte / Lesevorgänge")+": "+(cs.weather_http_xfer_offered||0)+" / "+(cs.weather_http_xfer_reads||0))
+                        add(t("Phone location · cached","Telefonstandort · Cache"),t("Requests / valid location replies acknowledged","Anfragen / gültige Standortantworten bestätigt")+": "+(cs.weather_location_requests||0)+" / "+(cs.weather_location_responses_acked||0)+"\n"+t("Proactive sent / acknowledged / timed out","Proaktiv gesendet / bestätigt / Zeitüberschreitung")+": "+(cs.weather_location_push_sent||0)+" / "+(cs.weather_location_push_acks||0)+" / "+(cs.weather_location_push_timeouts||0)+"\n"+t("Uses Weather app location, not live GPS","Nutzt Wetter-App-Standort, kein Live-GPS"))
+                        var authRequested=cs.weather_auth_state==="credentials-requested"
+                        var authCapability=cs.weather_auth_state==="credentials-capability-query"
+                        var authHttp=cs.weather_auth_state==="http-auth-requested"
+                        var authText=authRequested?t("Watch requested Garmin credentials; no credentials supplied","Uhr fordert Garmin-Zugangsdaten an; keine Zugangsdaten gesendet"):authHttp?t("Garmin OAuth endpoint requested; no login provided","Garmin-OAuth-Endpunkt angefragt; keine Anmeldung erfolgt"):authCapability?t("Watch queried credential service capability","Uhr fragt Zugangsdaten-Dienst ab"):t("No credential request observed in this connection","Keine Zugangsdaten-Anfrage in dieser Verbindung beobachtet")
+                        add(t("Weather authentication","Wetter-Authentifizierung"),authText+"\n"+(cs.weather_requests_received||0)+" "+t("weather requests","Wetteranfragen")+" · "+(cs.weather_request_transfers||0)+" "+t("requested transfers","angeforderte Übertragungen")+" · "+(cs.weather_gdi_packets||0)+" "+t("GDI packets","GDI-Pakete")+" · "+(cs.weather_http_weather_requests||0)+" "+t("recognized HTTP weather requests","erkannte HTTP-Wetteranfragen")+" · "+(cs.weather_http_rpc_oauth||0)+" "+t("Connect IQ OAuth requests","Connect IQ OAuth-Anfragen"))
+                        var events=cs.weather_events||[]
+                        add(t("Weather protocol timeline","Wetter-Protokollverlauf"),events.length?t("Latest event: ","Letztes Ereignis: ")+events[events.length-1].event+" · "+new Date(events[events.length-1].utc_ms).toLocaleTimeString()+"\n"+events.length+" "+t("events in exported diagnostics","Ereignisse im Diagnoseexport"):t("No events yet","Noch keine Ereignisse"))
+                        add(t("Disable weather sync","Wetter-Sync deaktivieren"),t("Keep music, calls and companion connection","Musik, Anrufe und Begleitverbindung beibehalten"),"ble_weather_disable",true)
+                    } else add(t("Enable weather sync","Wetter-Sync aktivieren"),t("Send the Weather app’s current-location forecast and cached location to the selected watch on request. No live GPS or Garmin login.","Standortvorhersage und gespeicherten Standort der Wetter-App auf Anfrage an die ausgewählte Uhr senden. Kein Live-GPS und keine Garmin-Anmeldung."),"ble_weather_enable",cc.device)
+                    add(t("Disconnect companion","Begleitverbindung trennen"),t("Stop reconnecting; keep this watch’s feature preferences for next time","Keine neue Verbindung; Funktionseinstellungen dieser Uhr bleiben gespeichert"),"ble_companion_stop",true)
                 }
                 var xp=(b.explore_progress||{}).explore_counts||{}
                 if(ownActive && present(xp.activity_references)) {
@@ -1657,7 +1740,7 @@ MainView {
                 add(watch.name,watch.connected?t("Connected","Verbunden"):t("Paired","Gekoppelt"),"","","","paired-"+watch.id)
                 if(!active) {
                     if(group==="watch" && (b.companion_config||{}).device!==watch.id)
-                        add(t("Enable persistent companion connection","Dauerhafte Begleitverbindung aktivieren"),t("Opt-in background link, reconnects when awake; pauses for sync","Optionale Hintergrundverbindung; verbindet bei aktivem Telefon erneut, pausiert für Sync"),"ble_companion_start",watch.id)
+                        add(t("Enable persistent companion connection","Dauerhafte Begleitverbindung aktivieren"),t("Restore this watch’s saved preferences; reconnects when awake, pauses for sync","Gespeicherte Einstellungen dieser Uhr wiederherstellen; verbindet bei aktivem Telefon erneut, pausiert für Sync"),"ble_companion_start",watch.id)
                     add(t("Sync over Bluetooth","Per Bluetooth synchronisieren"),watch.active_default?watch.name+" · "+t("Active Garmin session + standard activity check; may answer a clock request","Aktive Garmin-Sitzung + Standard-Aktivitätsprüfung; kann eine Uhrzeitanfrage beantworten"):watch.name,"ble_sync",watch.id)
                     add(t("Verify all Bluetooth files","Alle Bluetooth-Dateien prüfen"),watch.active_default?t("Historical recovery: check both sessions and all directory views; read summaries and supplemental files","Verlaufswiederherstellung: beide Sitzungen und alle Katalogansichten prüfen; Zusammenfassungen und Zusatzdateien lesen"):watch.name,"ble_verify",watch.id)
                     if(group==="watch") add(t("Sync activities on this connection","Aktivitäten über diese Verbindung synchronisieren"),t("Current-link request; checks activity files and listens for new file announcements for up to 60 s. Save an activity first.","Anfrage über aktuelle Verbindung; prüft Aktivitätsdateien und wartet bis zu 60 s auf Dateimeldungen. Zuerst eine Aktivität speichern."),"ble_activity_link",watch.id)
@@ -1898,7 +1981,7 @@ MainView {
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
             diagnosticControls()
-            add("openExpress   /   0.47.3",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            add("openExpress   /   0.50.1",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
@@ -2022,7 +2105,7 @@ MainView {
             Item {
                 width: parent.width; height: 74*u
                 Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):page===10?t("FIT archive","FIT-Archiv"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.47.3"; color:accent; font.pixelSize:13*u }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.50.1"; color:accent; font.pixelSize:13*u }
             }
             ListView {
                 id: feed

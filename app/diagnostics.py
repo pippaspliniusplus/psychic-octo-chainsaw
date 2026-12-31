@@ -285,31 +285,196 @@ def explore_report(row):
     if row.get('explore_stop') in EXPLORE_STOPS:out['explore_stop']=row['explore_stop']
     return out
 
+def weather_test_report(row):
+    """Bounded, identity-free per-test outcomes and protocol event times."""
+    if not isinstance(row,dict):return {}
+    states=('queued','running','acknowledged','failed','cancelled')
+    if row.get('result') not in states or type(row.get('requested_utc_ms')) is not int or not 0<row['requested_utc_ms']<=4102444800000:return {}
+    out={'result':row['result'],'requested_utc_ms':row['requested_utc_ms']}
+    choices=dict(phase=('queued','connecting','activation','sync-ready','source','location','location-settle','fit','finished'),
+                 location=('pending','sent','acknowledged','rejected','timeout','unsupported','unavailable'),
+                 fit=('pending','sending','acknowledged','rejected','timeout','source-changed','disabled'),
+                 reason=('settings-changed','link-closed','link-lost','helper-restarted','queue-timeout','test-timeout','activation-failed','sync-ready-rejected','rejected','timeout','source-changed','disabled'))
+    choices['last_phase']=choices['phase']
+    for key in ('automatic_fit','forecast_dates','proactive_location'):
+        if type(row.get(key)) is bool:out[key]=row[key]
+    for key,allowed in choices.items():
+        if row.get(key) in allowed:out[key]=row[key]
+    for key in ('started_utc_ms','finished_utc_ms','activation_sent_utc_ms','activation_ack_utc_ms','sync_ready_ack_utc_ms',
+                'source_valid_utc_ms','location_sent_utc_ms','location_ack_utc_ms','location_settled_utc_ms','fit_request_utc_ms','definition_sent_utc_ms','definition_ack_utc_ms',
+                'first_data_sent_utc_ms','last_data_ack_utc_ms','fit_complete_utc_ms'):
+        v=row.get(key)
+        if type(v) is int and out['requested_utc_ms']<=v<=4102444800000:out[key]=v
+    for key in ('session','weather_definitions_sent','weather_definition_acks','weather_data_sent','weather_data_acks',
+                'weather_current_records','weather_hourly_records','weather_daily_records'):
+        v=row.get(key)
+        if type(v) is int and 0<=v<=1000000000:out[key]=v
+    return out
+
 def companion_report(row):
     # Rebuild a strictly allowlisted structural report. Music titles,
     # player identity, local/remote device IDs and raw messages never export.
     if not isinstance(row,dict):return {}
     result={}
+    test=weather_test_report(row.get('weather_test'))
+    if test:result['weather_test']=test
     if row.get('state') in ('disabled','paused','paused-for-sync','connecting','connected','disconnected','waiting-device','retry-wait'):result['state']=row['state']
     if row.get('error') in ('media-bus-unavailable','link-lost','link-timeout','service-timeout','timeout','authentication','unsupported-protocol','busy-watch','registration-rejected','bad-frame','bad-transfer','bluetooth-error'):result['error']=row['error']
     if row.get('last_error') in ('media-bus-unavailable','link-lost','link-timeout','service-timeout','timeout','authentication','unsupported-protocol','busy-watch','registration-rejected','bad-frame','bad-transfer','bluetooth-error'):result['last_error']=row['last_error']
-    for k in ('music_enabled','music_peer','player_available','duration_available','position_available','position_advancing','position_nanoseconds','position_unit_pending'):
+    for k in ('music_resume_enabled','sms_resume_enabled','sms_signal_listening','call_lifecycle_busy','music_enabled','music_peer','player_available','duration_available','position_available','position_advancing','position_nanoseconds','position_unit_pending','calls_enabled','call_backend_available','call_peer','call_subscribed','call_ringing','call_signal_listening','weather_enabled','weather_peer','weather_source_available','weather_peer_capabilities_known','weather_peer_legacy','weather_peer_ciq_http','weather_peer_raw_http','weather_peer_oauth','weather_peer_oauth2','weather_peer_generic_credentials','weather_peer_feature_exchange','weather_peer_connect_server','weather_peer_location_update','weather_peer_location_provider','weather_peer_time_request','weather_request_only','weather_fit_forecast_dates','weather_proactive_location'):
         if type(row.get(k)) is bool:result[k]=row[k]
+    if row.get('call_backend_issue') in ('permission-denied','service-unavailable','timeout','no-voice-manager','dbus-unavailable','backend-error'):
+        result['call_backend_issue']=row['call_backend_issue']
+    if row.get('weather_source_issue') in ('cache-missing','settings-missing','current-location-disabled','cache-unreadable','cache-format','cache-stale','location-mismatch','weather-unavailable'):
+        result['weather_source_issue']=row['weather_source_issue']
+    if row.get('weather_transfer_state') in ('waiting-peer','waiting-source','waiting-cache','request-queued','activating','activation-failed','waiting-request','sending','acknowledged','rejected','timeout','source-changed','disabled'):
+        result['weather_transfer_state']=row['weather_transfer_state']
+    if row.get('last_disconnect_weather_phase') in ('waiting-peer','waiting-source','waiting-cache','request-queued','activating','activation-failed','waiting-request','sending','acknowledged','rejected','timeout','source-changed','disabled'):
+        result['last_disconnect_weather_phase']=row['last_disconnect_weather_phase']
+    for key in ('connected_seconds','last_session_seconds','longest_session_seconds','link_failures','intentional_disconnects'):
+        if type(row.get(key)) is int and 0<=row[key]<=1000000000:result[key]=row[key]
+    if row.get('weather_auth_state') in ('not-observed','credentials-capability-query','credentials-requested','http-auth-requested'):
+        result['weather_auth_state']=row['weather_auth_state']
+    if row.get('weather_activation_state') in ('not-sent','waiting','acknowledged','rejected','unexpected-reply','extended-reply','timeout','disabled'):
+        result['weather_activation_state']=row['weather_activation_state']
+    if row.get('weather_activation_reply') in ('ack','nak','unsupported','decode-error','crc-error','length-error','unknown-status','unexpected-format'):
+        result['weather_activation_reply']=row['weather_activation_reply']
+    if row.get('weather_activation_reply_shape') in ('reference-only','generic','extended-4','extended-5','extended-6-plus'):
+        result['weather_activation_reply_shape']=row['weather_activation_reply_shape']
+    if row.get('weather_sync_ready_state') in ('not-observed','acknowledged','rejected'):
+        result['weather_sync_ready_state']=row['weather_sync_ready_state']
+    weather_keys=('weather_cache_checks','weather_cache_valid','weather_cache_unavailable','weather_requests_refused','weather_requests_received','weather_unmatched_acks','weather_definition_errors','weather_data_errors','weather_definition_acks','weather_data_acks','weather_transfers_completed','weather_transfers_failed','weather_ack_timeouts','weather_data_sent','weather_definitions_sent','weather_hourly_records','weather_daily_records','weather_definition_records','weather_current_records','weather_requests_coalesced','weather_requests_zero_hours','weather_requests_hourly','weather_requests_hours_capped','weather_request_transfers','weather_automatic_transfers','weather_gdi_packets','weather_gdi_parse_errors','weather_gdi_fragment_timeouts','weather_gdi_unsupported','weather_gc_oauth_requests','weather_di_oauth2_requests','weather_oauth2_requests','weather_credential_responses','weather_credential_capability_queries','weather_http_service_packets','weather_http_oauth_requests','weather_http_weather_requests','weather_legacy_auth_messages','weather_capability_messages','weather_activation_sent','weather_activation_before_ready','weather_activation_after_ready','weather_activation_call_deferred','weather_activation_acks','weather_activation_rejected','weather_activation_bad_acks','weather_activation_timeouts','weather_activation_unmatched_acks','weather_activation_extended_replies','weather_activation_request_fallbacks','weather_requests_accepted','weather_request_format_zero','weather_request_format_one','weather_request_format_other','weather_activation_extension_zero','weather_activation_extension_nonzero','weather_http_invalid_requests','weather_http_raw_requests','weather_http_source_unavailable','weather_http_size_refusals','weather_http_busy','weather_http_xfer_offered','weather_http_raw_responses','weather_http_xfer_reads','weather_http_xfer_final_chunks','weather_http_response_errors','weather_http_response_timeouts','weather_http_unmatched_acks','weather_http_response_chunks_sent','weather_http_responses_acked')
+    weather_keys+=('weather_activation_zero_extension_accepted', 'weather_gdi_requests', 'weather_gdi_responses', 'weather_credential_type_alpha', 'weather_credential_type_generic', 'weather_credential_type_music', 'weather_credential_type_other', 'weather_credential_sip_messages', 'weather_location_capability_queries', 'weather_http_capability_queries', 'weather_http_encryption_key_present', 'weather_feature_capability_responses', 'weather_http_unknown_weather_path', 'weather_http_other_oauth_path', 'weather_http_other_garmin_endpoint', 'weather_http_other_host', 'weather_http_url_invalid', 'weather_http_auth_path_other_host', 'weather_http_method_get', 'weather_http_method_other', 'weather_http_method_missing', 'weather_http_encrypted_raw_requests', 'weather_http_headers_present', 'weather_http_unhandled_rpc_shape', 'weather_http_capability_responses', 'weather_http_uri_invalid', 'weather_http_endpoint_refused', 'weather_http_method_or_body_refused', 'weather_http_ciq_requests', 'weather_http_ciq_responses', 'weather_http_ciq_format_refused', 'weather_http_ciq_uncompressed_replies', 'weather_http_ciq_acks', 'weather_http_raw_acks', 'weather_http_ciq_success_acks', 'weather_http_raw_success_acks', 'weather_http_raw_gzip_replies', 'weather_http_queued', 'weather_location_requests', 'weather_location_nonstandard_refused', 'weather_location_unavailable', 'weather_location_responses', 'weather_location_responses_acked', 'weather_location_replies_acked', 'weather_location_subscription_requests', 'weather_location_subscription_refused', 'weather_http_rpc_ciq', 'weather_http_rpc_ciq_response', 'weather_http_rpc_image', 'weather_http_rpc_image_response', 'weather_http_rpc_raw', 'weather_http_rpc_raw_response', 'weather_http_rpc_oauth', 'weather_http_rpc_oauth_response', 'weather_http_rpc_oauth_complete', 'weather_http_rpc_oauth_complete_response', 'weather_http_rpc_open_webpage', 'weather_http_rpc_other')
+    weather_keys+=('weather_location_push_sent','weather_location_push_acks','weather_location_push_errors','weather_location_push_timeouts','weather_fit_validation_errors')
+    # UTC timestamps describe protocol events, never FIT sample times. Only
+    # the last 128 known events; reject arbitrary values and strip extras.
+    event_names=frozenset(('link-initializing','link-connected','link-lost','link-closed',
+        'capabilities-received','sync-ready-sent','sync-ready-ack','sync-ready-rejected','time-request-received','sync-request-received',
+        'mode-request-only','mode-automatic','fit-forecast-dates','fit-observation-time','location-push-enabled','location-push-disabled',
+        'activation-sent','activation-ack','activation-rejected','activation-unexpected-reply','activation-extended-reply','activation-timeout','activation-disabled',
+        'source-valid','source-unavailable','fit-request-received','fit-request-accepted','fit-request-refused','fit-request-transfer','fit-automatic-transfer',
+        'fit-definition-sent','fit-definition-ack','fit-data-sent','fit-data-ack','fit-transfer-acknowledged','fit-rejected','fit-timeout','fit-source-changed','fit-disabled',
+        'location-push-sent','location-push-ack','location-push-rejected','location-push-timeout',
+        'test-started','test-acknowledged','test-failed','test-cancelled','test-location-settled',
+        'gdi-request-received','gdi-response-received','gdi-unsupported','gdi-http-observed','gdi-http-auth','gdi-credential-request','gdi-credential-capability',
+        'gdi-http-weather-request','gdi-location-query','gdi-response-sent','gdi-response-ack','gdi-response-rejected','gdi-response-timeout','gdi-parse-error'))
+    events=row.get('weather_events')
+    if isinstance(events,list):
+        clean_events=[]
+        for item in events[-128:]:
+            if not isinstance(item,dict) or not isinstance(item.get('event'),str) or item['event'] not in event_names:continue
+            event={k:item.get(k) for k in ('utc_ms','elapsed_ms','session')}
+            if not all(type(v) is int and 0<=v<=limit for v,limit in zip(event.values(),(4102444800000,10000000000,1000000000))):continue
+            clean_events.append(dict(event, event=item['event']))
+        if clean_events:result['weather_events']=clean_events
+    if row.get('media_playback_state') in ('playing','paused','stopped'):result['media_playback_state']=row['media_playback_state']
+    for phase in ('armed','pause','idle','attempt','dispatched','method_error','observed','first_advance','stable','interrupted','finished','sms','delayed_pause'):
+        k='music_resume_'+phase+'_utc_ms'
+        if type(row.get(k)) is int and 0<row[k]<=4102444800000:result[k]=row[k]
+    resume_results=('cancelled-manual','cancelled-disabled','cancelled-inventory','cancelled-new-call','cancelled-player',
+                    'cancelled-playback-changed','cancelled-link','observed','unverified','skipped-no-pause','already-playing','refused',
+                    'stable','stable-status-only','interrupted','verification-gap','unverified-position','sms-no-pause','superseded-sms')
+    if row.get('music_resume_last_result') in resume_results:result['music_resume_last_result']=row['music_resume_last_result']
+    if row.get('music_resume_state') in ('idle','in-call','settling','verifying','checking-stability','waiting-sms-pause'):result['music_resume_state']=row['music_resume_state']
+    if row.get('sms_signal_state') in ('disabled','listening','unavailable','registration-failed'):result['sms_signal_state']=row['sms_signal_state']
+    if row.get('music_resume_cause') in ('call','sms','post-call-sms'):result['music_resume_cause']=row['music_resume_cause']
+    if row.get('music_resume_pre_call_evidence') in ('matched-prior-playing','no-recent-playing','original-unavailable'):result['music_resume_pre_call_evidence']=row['music_resume_pre_call_evidence']
+    if row.get('music_resume_source') in ('companion','natural'):result['music_resume_source']=row['music_resume_source']
+    if row.get('music_resume_interruption_state') in ('paused','stopped'):result['music_resume_interruption_state']=row['music_resume_interruption_state']
+    if row.get('music_resume_delayed_state') in ('idle','pause-retained','sms-correlated','expired','revoked','native-playing'):
+        result['music_resume_delayed_state']=row['music_resume_delayed_state']
+    resume_keys=tuple('music_resume_'+x.replace('-','_') for x in resume_results)+('music_resume_armed','music_resume_pause_observed',
+                 'music_resume_skipped_no_playing','music_resume_attempted','music_resume_dispatched','music_resume_method_errors',
+                 'music_resume_delay_ms','music_resume_stability_ms','music_resume_interruption_ms','music_resume_play_samples','music_resume_position_reads',
+                 'music_resume_position_advances','call_lifecycle_started','call_lifecycle_ended','sms_signals_received','sms_signal_registration_errors',
+                 'music_resume_call_armed','music_resume_sms_armed','music_resume_post_call_sms_armed',
+                 'music_resume_call_attempted','music_resume_sms_attempted','music_resume_post_call_sms_attempted',
+                 'music_resume_delayed_pause_retained','music_resume_delayed_sms_correlated','music_resume_delayed_expired',
+                 'music_resume_delayed_revoked','music_resume_delayed_native_playing','music_resume_delayed_sms_ms')
+    for key in resume_keys:
+        v=row.get(key)
+        if type(v) is int and 0<=v<=1000000000:result[key]=v
+    resume_event_names=frozenset(resume_results+('armed','pause-observed','skipped-no-playing','call-idle','play-attempt',
+        'play-dispatched','play-method-error','natural-playing','playing-observed','position-advancing',
+        'watch-play-pause','watch-play','watch-pause','watch-next','watch-previous','watch-transport',
+        'sms-received','sms-armed','sms-during-call','sms-deferred-or-coalesced','sms-no-eligible-playing','pre-call-matched','delayed-pause-retained','delayed-sms-correlated',
+        'delayed-expired','delayed-revoked','delayed-native-playing'))
+    events=row.get('music_resume_events')
+    if isinstance(events,list):
+        clean=[]
+        for item in events[-64:]:
+            if not isinstance(item,dict) or not isinstance(item.get('event'),str) or item['event'] not in resume_event_names:continue
+            event={k:item.get(k) for k in ('utc_ms','elapsed_ms')}
+            if not all(type(v) is int and 0<=v<=limit for v,limit in zip(event.values(),(4102444800000,10000000000))):continue
+            if type(item.get('session')) is int and 0<=item['session']<=1000000000:event['session']=item['session']
+            clean.append(dict(event,event=item['event']))
+        if clean:result['music_resume_events']=clean
+    for name,names,limit in (
+            ('media_playback_events',('playing','paused','stopped','unavailable','unknown'),64),
+            ('sms_arrival_events',('sms-received',),32),
+            ('call_lifecycle_events',('call-busy','call-idle','call-inventory-changed','call-inventory-unknown'),32)):
+        events=row.get(name)
+        if isinstance(events,list):
+            clean=[]
+            for item in events[-limit:]:
+                if not isinstance(item,dict) or item.get('event') not in names:continue
+                event={k:item.get(k) for k in ('utc_ms','elapsed_ms')}
+                if not all(type(v) is int and 0<=v<=bound for v,bound in zip(event.values(),(4102444800000,10000000000))):continue
+                if type(item.get('session')) is int and 0<=item['session']<=1000000000:event['session']=item['session']
+                clean.append(dict(event,event=item['event']))
+            if clean:result[name]=clean
     command_keys=tuple(label+'_'+suffix for label in ('play_pause','next','previous','volume_up','volume_down','play','pause') for suffix in ('received','dispatched','failed','rate_limited'))
     track_keys=tuple(label+'_'+suffix for label in ('next','previous') for suffix in ('changed','restarted','unchanged','unverified','superseded'))
-    for k in ('connections','connection_attempts','disconnects','consecutive_failures','retry_seconds','connect_ms','first_metadata_ms','capability_queries','commands_received','commands_applied','commands_failed','unsupported_commands','rate_limited','metadata_updates','media_errors','media_signals','media_owner_changes','media_player_changes','media_seek_signals','duration_direct_reads','duration_available_samples','duration_missing_samples','position_direct_reads','position_direct_unavailable','position_getall_fallback','position_missing_samples','position_positive_samples','position_zero_samples','position_advances','track_metadata_updates','playback_updates','duration_sent','position_sent','music_update_ack_ok','music_update_ack_error','position_out_of_range','position_nanosecond_samples','position_nanosecond_confirmations','position_microsecond_confirmations','rate_default_samples','metadata_text_padded_fields','metadata_text_padded_updates')+command_keys+track_keys:
+    for k in ('connections','connection_attempts','disconnects','consecutive_failures','retry_seconds','connect_ms','first_metadata_ms','capability_queries','commands_received','commands_applied','commands_failed','unsupported_commands','rate_limited','metadata_updates','media_errors','media_signals','media_owner_changes','media_player_changes','media_seek_signals','duration_direct_reads','duration_available_samples','duration_missing_samples','position_direct_reads','position_direct_unavailable','position_getall_fallback','position_missing_samples','position_positive_samples','position_zero_samples','position_advances','track_metadata_updates','playback_updates','duration_sent','position_sent','music_update_ack_ok','music_update_ack_error','position_out_of_range','position_nanosecond_samples','position_nanosecond_confirmations','position_microsecond_confirmations','rate_default_samples','metadata_text_padded_fields','metadata_text_padded_updates')+command_keys+track_keys+weather_keys+('call_backend_errors','call_permission_errors','call_rings_seen','call_action_dispatched','call_action_failed','call_accept_dispatched','call_reject_dispatched','call_notifications_sent','call_notifications_removed','call_data_ack_ok','call_data_ack_error','call_update_ack_ok','call_update_ack_error','call_subscription_requests','call_stale_commands','call_actions_received','call_actions_queued','call_actions_refused','call_attribute_errors','call_attribute_responses','call_signal_setup_errors','call_state_signals','call_incoming_signals','call_signal_detected','call_poll_detected','call_action_attempted','call_action_not_attempted','call_method_errors','call_method_timeouts','call_action_unverified','call_accept_observed','call_reject_observed','call_accept_observed_after_error','call_reject_observed_after_error','call_update_ack_ambiguous','call_data_ack_ambiguous'):
         if type(row.get(k)) is int and 0<=row[k]<=1000000000:result[k]=row[k]
+    # Relative aggregates only. Explicit stage names and bounded numbers;
+    # reject embedded identifiers, raw samples, timestamps or arbitrary fields.
+    stages=('signal_to_detect','detect_inventory','detect_to_update','update_write','update_to_ack','update_to_attributes','attributes_to_data','data_to_ack','detect_to_attributes_ack','action_queue','action_method','action_to_observed')
+    latency=row.get('call_latency',{})
+    clean={}
+    if isinstance(latency,dict):
+        for stage in stages:
+            item=latency.get(stage)
+            if not isinstance(item,dict):continue
+            summary={k:item.get(k) for k in ('samples','total_ms','max_ms','last_ms')}
+            if not all(type(v) is int and 0<=v<=1000000000 for v in summary.values()):continue
+            if not 0<summary['samples'] or not summary['last_ms']<=summary['max_ms']<=min(120000,summary['total_ms']):continue
+            clean[stage]=summary
+    if clean:result['call_latency']=clean
+    return result
+
+def companion_config_report(db):
+    flags=('music','calls','weather','music_resume','music_resume_sms','weather_request_only','weather_fit_forecast_dates','weather_proactive_location')
+    def clean(cfg):
+        return {k:cfg[k] for k in flags if isinstance(cfg,dict) and type(cfg.get(k)) is bool}
+    cfg=get(db,'ble_companion',{})
+    active=bool(isinstance(cfg,dict) and cfg.get('device'))
+    result=dict(active=active,features=clean(cfg))
+    saved=get(db,'ble_companion_saved',{})
+    if active and isinstance(saved,dict):result['saved_for_active_watch']=clean(saved.get(cfg['device']))
+    raw=get(db,'ble_companion_config_events',[])
+    allowed=('companion-restored','companion-stopped','music-enable','music-disable','calls-enable','calls-disable','weather-enable',
+             'weather-disable','resume-enabled','resume-disabled','sms-resume-enabled','sms-resume-disabled','weather-test-requested','weather-request-only','weather-fit-forecast-dates','weather-proactive-location',
+             'music-resume-enabled','music-resume-disabled')
+    events=[]
+    if isinstance(raw,list):
+        for event in raw[-32:]:
+            if isinstance(event,dict) and event.get('action') in allowed and type(event.get('utc_ms')) is int and 0<event['utc_ms']<=4102444800000 and type(event.get('active')) is bool:
+                events.append(dict(action=event['action'],utc_ms=event['utc_ms'],active=event['active'],**clean(event)))
+    result['events']=events
     return result
 
 def snapshot(db):
-    return dict(schema=11,app_version='0.47.3',exported_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
-                privacy='Structural metadata only; excludes filenames, identifiers, path names, FIT sample times and values.',
+    return dict(schema=17,app_version='0.50.1',exported_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
+                privacy='Structural metadata and bounded protocol event times only; excludes filenames, identifiers, paths, coordinates, credentials, FIT sample times and values.',
                 usb=report_sync(get(db,'last',{})),bluetooth=report_sync(get(db,'ble_last',{})),
                 usb_live=fields(get(db,'live',{}),STATUS_KEYS+('phase','error_class','errno','exit_code')),
                 usb_attempt=fields(usb_jobs.status(db),('mode','code','error','requested','started','finished','finished_import','transport','helper_build','phase','backend','count','total','added','error_class','errno','exit_code')),
                 bluetooth_live=fields(get(db,'ble_live',{}),STATUS_KEYS+('link_connected','services_resolved')),
                 bluetooth_companion=companion_report(get(db,'ble_live',{}).get('companion',{})),
                 bluetooth_companion_last=companion_report(get(db,'ble_companion_last',{})),
+                bluetooth_weather_test=weather_test_report(get(db,'ble_weather_test_last',{})),
+                bluetooth_companion_configuration=companion_config_report(db),
                 bluetooth_activity_link=activity_link_report(get(db,'ble_activity_link_last',{})),
                 bluetooth_explore=explore_report(get(db,'ble_explore_last',{})),
                 bluetooth_explore_live=explore_report(get(db,'ble_live',{}).get('explore_progress') or {}),
