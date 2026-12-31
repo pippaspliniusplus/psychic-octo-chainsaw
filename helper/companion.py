@@ -8,7 +8,9 @@ import time
 from collections import Counter,deque
 from gfdi import Session, ProtocolError, RESPONSE
 from calls import CallNotifications,SmsMonitor
+from notifications import NotificationMirror
 from weather import WeatherTransfer
+from findphone import FindPhone, CAPABILITY as FINDPHONE_CAPABILITY
 
 MUSIC_COMMAND=5041
 MUSIC_CAPABILITIES=5042
@@ -992,13 +994,13 @@ class NotificationAwareResume(MusicResume):
         return out
 
 class CompanionSession(Session):
-    def __init__(self,transport,client_id,media=None,trace=lambda **kw:None,enabled=lambda:True,call_monitor=None,calls_enabled=lambda:False,weather_monitor=None,weather_enabled=lambda:False,weather_request_only=False,weather_proactive_location=lambda:False,weather_fit_forecast_dates=True,music_resume_enabled=lambda:False,sms_resume_enabled=lambda:False,sms_monitor=None):
+    def __init__(self,transport,client_id,media=None,trace=lambda **kw:None,enabled=lambda:True,call_monitor=None,calls_enabled=lambda:False,weather_monitor=None,weather_enabled=lambda:False,weather_request_only=False,weather_proactive_location=lambda:False,weather_fit_forecast_dates=True,music_resume_enabled=lambda:False,sms_resume_enabled=lambda:False,sms_monitor=None,notification_monitor=None,notifications_enabled=lambda:False,findphone_enabled=None):
         super().__init__(transport,client_id,trace,active_sync=True)
         self.probe_only=True # do not enter modern transfer services
         self.media=media
         self.enabled=enabled
         self.configuration_payload=MUSIC_CONFIGURATION if media is not None else b'\x01\x29'
-        self.calls=CallNotifications(self,call_monitor,calls_enabled) if call_monitor is not None else None
+        self.calls=CallNotifications(self,call_monitor,calls_enabled,notifications=NotificationMirror(notification_monitor,notifications_enabled) if notification_monitor is not None else None) if call_monitor is not None else None
         self.music_resume=NotificationAwareResume(media,call_monitor,music_resume_enabled,sms_resume_enabled,sms_monitor) if media is not None and call_monitor is not None and hasattr(media,'resume_sample') else None
         if self.calls is not None:
             # Add only GNCS (ordinal 6), preserving every music capability bit.
@@ -1011,6 +1013,14 @@ class CompanionSession(Session):
             caps=bytearray(self.configuration_payload[1:])
             caps.extend(b'\0'*max(0,12-len(caps)))
             for bit in (10,26,84,88,95):caps[bit//8]|=1<<(bit%8)
+            self.configuration_payload=bytes([len(caps)])+bytes(caps)
+        self.findphone=FindPhone(self,findphone_enabled,
+            lambda:bool(self.calls is not None and (self.calls.announced is not None or
+            self.calls.monitor.lifecycle().get('busy') is True))) if findphone_enabled is not None else None
+        if self.findphone is not None and findphone_enabled():
+            caps=bytearray(self.configuration_payload[1:])
+            caps.extend(b'\0'*max(0,2-len(caps)))
+            caps[FINDPHONE_CAPABILITY//8]|=1<<(FINDPHONE_CAPABILITY%8)
             self.configuration_payload=bytes([len(caps)])+bytes(caps)
         self.counts=Counter()
         self.music_peer=False
@@ -1076,6 +1086,7 @@ class CompanionSession(Session):
 
     def unsolicited(self,kind,payload,compact):
         if self.calls is not None and self.calls.handle(kind,payload,compact):return
+        if self.findphone is not None and self.findphone.handle(kind,payload,compact):return
         if self.weather is not None and self.weather.handle(kind,payload,compact):return
         if kind==RESPONSE and len(payload)>=3 and int.from_bytes(payload[:2],'little')==MUSIC_UPDATE:
             self.counts['music_update_ack_ok' if payload[2]==0 else 'music_update_ack_error']+=1
@@ -1083,6 +1094,7 @@ class CompanionSession(Session):
             caps=payload[1:1+payload[0]] if payload else b''
             if self.weather is not None and payload and len(payload)>=1+payload[0]:self.weather.capabilities(caps)
             if self.calls is not None:self.calls.peer=self.calls.peer or bool(caps and caps[0]&64)
+            if self.findphone is not None:self.findphone.capabilities(caps)
             self.music_peer=self.music_peer or bool((len(caps)>0 and caps[0]&128) or (len(caps)>6 and caps[6]&16))
             return super().unsolicited(kind,payload,compact)
         if kind not in (MUSIC_COMMAND,MUSIC_CAPABILITIES,MUSIC_UPDATE):
@@ -1211,8 +1223,11 @@ class CompanionSession(Session):
         # small frame at a time; acknowledgment state advances on later polls.
         if self.weather is not None:self.weather.tick(defer=bool(self.calls is not None and (self.calls.announced is not None or self.calls.upload)))
         if self.calls is not None and self.weather is not None:self.service_calls()
+        if self.calls is not None and self.calls.notifications is not None:self.calls.refresh_notices()
+        if self.findphone is not None:self.findphone.tick()
 
     def close(self):
+        if self.findphone is not None:self.findphone.close()
         if self.music_resume is not None:
             if self.music_resume.key is not None:self.music_resume.clear('cancelled-link')
             self.music_resume.reset_delayed('revoked',block=True)
@@ -1232,6 +1247,7 @@ class CompanionSession(Session):
         if getattr(self.media,'playback_events',None):result['media_playback_events']=list(self.media.playback_events)
         if self.calls is not None:result.update(self.calls.status())
         if self.weather is not None:result.update(self.weather.status())
+        if self.findphone is not None:result.update(self.findphone.status())
         if self.music_resume is not None:result.update(self.music_resume.report())
         if self.first_metadata_ms is not None:result['first_metadata_ms']=self.first_metadata_ms
         return result

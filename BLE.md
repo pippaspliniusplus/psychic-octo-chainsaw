@@ -1,4 +1,81 @@
-# Bluetooth implementation notes · 0.50.1 experimental
+# Bluetooth implementation notes · 0.52.1 experimental
+
+**Hardware status:** Bluetooth solar import confirmed on Instinct 2S Solar: 56 available and selected, 20 new, 36 already known, 0 remaining, 0 failures; complete for the exposed references. Current solar intensity on the physical watch is not yet displaying as expected; native watch six-hour graph and daylight comparisons remain pending. Find My Phone implementation is unchanged; 0.52.0 was hardware-validated. Historical sports activity recovery and watch weather rendering remain experimental and unresolved.
+
+# 0.51.4 · Persistent message counter refresh
+
+The 0.51.3 optional counter refresh was confirmed working on the physical
+Instinct 2S Solar. This release enables that exact behavior by default, even
+after restarting the helper, logging in again or rebooting the phone.
+Existing notification-mirroring preferences still apply. The original
+two-second inventory checks and immediate changes are unchanged. Each
+changed nonempty category gets one quiet same-token count refresh after
+10 seconds, with a 15-second deadline; actual changes take priority.
+The watch's display redraw time remains firmware-dependent.
+
+No app startup logic, Bluetooth transport scheduling, music, calls, weather,
+or diagnostics schema changes beyond version identifiers. No temporary
+systemd environment variable is needed. An explicit
+`OPENEXPRESS_COUNTER_REFRESH=0` remains a troubleshooting override.
+See [HARDWARE-TEST-0.51.4.md](HARDWARE-TEST-0.51.4.md) for installation,
+persistence verification and the override commands.
+
+# 0.51.3 · Startup recovery
+
+Following the hardware report of a blank/hanging 0.51.2 UI, restore the 0.51.1
+startup path, notification transport scheduling, and diagnostics schema 19.
+Version 0.51.3 ignores the residual 0.51.2 timeline in the GUI state only, without
+deleting the stored data. The specific cause is unconfirmed: parser and package
+checks passed on 0.51.2, and the complete Lomiri runtime is not present on the
+build host. No uninstall, factory reset, database removal, or re-pairing needed.
+The separate 10-second quiet same-token refresh experiment is default-off;
+the original ~2-second menu checks and immediate updates remain. The isolated
+helper opt-in and out-of-app Python startup timing check are documented in
+[HARDWARE-TEST-0.51.3.md](HARDWARE-TEST-0.51.3.md). No guarantee of firmware
+redraw timing or confirmation that this recovery starts on the physical phone.
+
+## 0.51.1 · Live SMS fallback, calendar reminders and foreground alerts
+
+Physical 0.51.0 hardware test: 146 successful Ayatana
+inventory checks, two ADDs and two REMOVEs, four UPDATE ACKs and three DATA
+ACKs. The user confirmed old missed calls and phone-side dismissal; one oFono
+SMS arrival was observed without an additional ordinary
+notification ADD. This identifies a missing/undetected menu item, not a proven
+Bluetooth rejection or exact root cause of the phone's missing SMS banner.
+The connection had no unexpected failures.
+
+- Separate opt-in **SMS arrival fallback**: subscribe to the normal oFono
+  IncomingMessage/ImmediateMessage signals while the selected watch companion
+  has both notification settings enabled. After four seconds without an exact
+  new/changed matching SMS body in the message menu, send a bounded sender and
+  text preview as a foreground GNCS SMS. No message database, new permission,
+  reply, phone notification creation or phone-side dismissal. Keep at most eight
+  temporary arrivals in memory and expire them after 120 seconds. These previews
+  are not unread counts; dismissals are authoritative only for real menu items.
+  Exact body matching is approximate: a differently formatted menu or racing
+  event can result in two alerts. Contents may be visible on a locked watch.
+- Recognize calendar/indicator-datetime menu items as GNCS SCHEDULE (5), using
+  the existing read-only menu path. Ayatana indicator-datetime posts expired
+  event reminders to the phone messaging menu on supported Lomiri builds.
+  No scanning calendars, future event fabrication or alarm changes.
+- New items and new content/time within a conversation request a foreground
+  alert; initial existing items and removals are background. Actual watch
+  vibration depends on watch configuration; no invented motor command or
+  override. Matched late SMS menu items replace the temporary preview quietly.
+- Diagnostic schema 19 adds calendar/SMS menu counts, fallback listener,
+  signal/match/expiry counters and foreground/background update counts. No
+  SMS sender, text, menu IDs, or tokens in diagnostic export. Music/call
+  handling, 0.50.1 SMS music recovery, weather and activity recovery unchanged.
+  Hardware validation required.
+
+References: [oFono API](https://kernel.googlesource.com/pub/scm/network/ofono/ofono/+/master/doc/messagemanager-api.txt),
+[Ayatana calendar notifications implementation](https://github.com/AyatanaIndicators/ayatana-indicator-datetime/blob/main/src/notifications.cpp),
+[Garmin Instinct 2 manual](https://www8.garmin.com/manuals/webhelp/GUID-31D23DBB-57C2-4DF7-A0C9-8D1A00AB4BE7/EN-US/Instinct_2_Series_OM_EN-US.pdf).
+[Hardware tests](HARDWARE-TEST-0.51.1.md).
+
+## 0.51.0 · Notification synchronization
+
+See [NOTIFICATIONS.md](NOTIFICATIONS.md) for the read-only, per-watch opt-in, GNCS encoding and new diagnostic counters. [Hardware test instructions](HARDWARE-TEST-0.51.0.md) cover normal notifications and regressions. Historical activity recovery is unchanged.
 
 ## 0.50.1 · Delayed mailbox SMS correlation
 
@@ -218,3 +295,20 @@ Simulation tests cover the published CRC/COBS test vectors, fragmented input, co
 ## GPSMAP pairing and transfer
 
 See [GPX Bluetooth](GPX-BLUETOOTH.md) for pairing, OBEX capability checks and recorded FIT-to-GPX conversion. USB remains the fallback.
+
+
+## Solar intensity (0.52.0)
+
+Instinct 2S Solar normal Bluetooth sync can read exposed type 58 Device log
+references with the same bounded inspection budget as recovery. Only actual
+validated solar message 318 samples are decoded. Other device models retain
+their previous normal selection. See HARDWARE-TEST-0.52.0.md.
+
+## Complete exposed solar history (0.52.1)
+
+For the tested Instinct 2S Solar, subtype 58 no longer consumes the 32-file
+optional inspection budget. Normal manual and Verify sync select the solar
+references across their directory views; the other optional types retain
+their cap. FIT size/integrity and free-storage safeguards remain. The
+completion status refers to observed references, not all firmware history.
+No file uploads or archive/delete/mark-completed commands are added.

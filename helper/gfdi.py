@@ -109,7 +109,7 @@ WATCH_FIT_TYPES=WATCH_WELLNESS_TYPES | WATCH_ACTIVITY_TYPES | WATCH_AUX_TYPES | 
 # Their numeric type does not imply they contain activities.
 WATCH_INSPECT_TYPES=frozenset((38,41,58,72,74))
 
-def watch_catalog(raw,inspect_extra=False):
+def watch_catalog(raw,inspect_extra=False,solar=False):
     """FIT-only catalog, including unknown subtypes for diagnostics.
 
     Unlike a positional header assumption, ignore reserved indexes and only
@@ -124,7 +124,7 @@ def watch_catalog(raw,inspect_extra=False):
         if index in (0,0xfffd) or datatype!=128:
             continue
         counts[subtype]+=1
-        if subtype not in WATCH_FIT_TYPES and not (inspect_extra and subtype in WATCH_INSPECT_TYPES):continue
+        if subtype not in WATCH_FIT_TYPES and not (inspect_extra and subtype in WATCH_INSPECT_TYPES) and not (solar and subtype==58):continue
         if index in seen:raise ProtocolError('bad-directory')
         seen.add(index)
         entries.append((subtype,flags,(index,number,size,stamp)))

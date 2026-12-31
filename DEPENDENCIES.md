@@ -37,3 +37,9 @@ A successful dependency probe does not imply USB device permissions, host mode, 
 - <https://packages.ubuntu.com/noble/python3-gi>
 
 Packages are acquired from the configured signed Ubuntu repositories at installation time, not redistributed by this release.
+
+## Optional Find My Phone audio (0.52.0)
+
+The companion uses the Ubuntu Touch PulseAudio client `paplay` for the local
+alert. Missing/unavailable audio rejects the request without blocking other
+features. No new required package or privileged system changes.

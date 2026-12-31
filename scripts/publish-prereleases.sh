@@ -29,7 +29,7 @@ with zipfile.ZipFile(source) as archive:
     # Copy only original top-level release docs, not arbitrary archive content.
     for n in archive.namelist():
         p=pathlib.PurePosixPath(n)
-        if len(p.parts)==2 and p.suffix.lower()=='.md' and p.name in {'README.md','CHANGELOG.md','BLE.md','GPX.md','GPX-BLUETOOTH.md','MASS-STORAGE.md','DEPENDENCIES.md','HISTORY-RECOVERY.md','COMPANION.md','WEATHER.md'}:
+        if len(p.parts)==2 and p.suffix.lower()=='.md' and (p.name.startswith('HARDWARE-TEST-') or p.name in {'NOTIFICATIONS.md','README.md','CHANGELOG.md','BLE.md','GPX.md','GPX-BLUETOOTH.md','MASS-STORAGE.md','DEPENDENCIES.md','HISTORY-RECOVERY.md','COMPANION.md','WEATHER.md'}):
             (dest/p.name).write_bytes(archive.read(n))
     if not (dest/'README.md').exists(): raise ValueError('Missing release documentation')
 notes=f'Experimental, unsigned openExpress UT {version} development build for Ubuntu Touch.\n\nDownload the version-specific `openExpress-UT-{version}.zip` (exact original source, installation files, documentation, and Click package). Follow the bundled README; use the complete ZIP rather than the Click alone when installing helper services. Verify downloads against `SHA256SUMS`. The automatic GitHub source snapshots represent the repository revision, not this historical build.\n\n'

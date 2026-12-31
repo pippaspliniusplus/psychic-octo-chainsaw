@@ -87,7 +87,7 @@ FOLDERS={x.casefold():x for x in ('Garmin','Activity','Activities','Summary','Ar
 COUNTS=('added','skipped','failed','ignored','unrecognized','total','count','activities_added','activities_known',
         'snapshots_added','snapshots_known','wellness_added','wellness_known','bpm_added','bpm_known',
         'metrics_added','metrics_known','auxiliary_added','auxiliary_known','catalog_folder_count','activity_files',
-        'wellness_files','snapshot_files','inspected_extra','inspection_limited','issues_omitted','archived_omitted',
+        'solar_added','solar_known','solar_available','solar_selected','solar_remaining','wellness_files','snapshot_files','inspected_extra','inspection_limited','issues_omitted','archived_omitted',
         'activity_added','activity_known','snapshot_added','snapshot_known','wellness_added','wellness_known',
         'bpm_added','bpm_known','metrics_added','metrics_known','auxiliary_added','auxiliary_known')
 COUNTS=COUNTS+tuple(UniquePayloads().report())
@@ -179,7 +179,7 @@ def xml_report(row):
 
 def report_sync(row):
     if not isinstance(row,dict):return {}
-    out=fields(row,COUNTS+STATUS_KEYS+('finished','recovery_scan','catalog_read','dual_catalog','health_only','recovery',
+    out=fields(row,COUNTS+STATUS_KEYS+('finished','recovery_scan','catalog_read','dual_catalog','health_only','recovery','solar_complete',
                                      'link_connected','services_resolved','scan_target_seen','connection_elapsed','link_retries','recent_activities','older_activities','activity_time_unknown'))
     for key in ('issues','archived_candidates','activity_candidates'):
         out[key]=[item(d) for d in row.get(key,[])[:MAX_DETAILS] if isinstance(d,dict)]
@@ -323,6 +323,29 @@ def companion_report(row):
     if row.get('last_error') in ('media-bus-unavailable','link-lost','link-timeout','service-timeout','timeout','authentication','unsupported-protocol','busy-watch','registration-rejected','bad-frame','bad-transfer','bluetooth-error'):result['last_error']=row['last_error']
     for k in ('music_resume_enabled','sms_resume_enabled','sms_signal_listening','call_lifecycle_busy','music_enabled','music_peer','player_available','duration_available','position_available','position_advancing','position_nanoseconds','position_unit_pending','calls_enabled','call_backend_available','call_peer','call_subscribed','call_ringing','call_signal_listening','weather_enabled','weather_peer','weather_source_available','weather_peer_capabilities_known','weather_peer_legacy','weather_peer_ciq_http','weather_peer_raw_http','weather_peer_oauth','weather_peer_oauth2','weather_peer_generic_credentials','weather_peer_feature_exchange','weather_peer_connect_server','weather_peer_location_update','weather_peer_location_provider','weather_peer_time_request','weather_request_only','weather_fit_forecast_dates','weather_proactive_location'):
         if type(row.get(k)) is bool:result[k]=row[k]
+    for k in ('notifications_enabled','sms_fallback_enabled','notification_subscribed','notification_transport_failed','findphone_enabled','findphone_peer','findphone_audio_available'):
+        if type(row.get(k)) is bool:result[k]=row[k]
+    if row.get('findphone_state') in ('idle','playing','cancelled','timeout','interrupted','audio-error','completed'):result['findphone_state']=row['findphone_state']
+    for k in ('findphone_requests','findphone_cancels','findphone_started','findphone_invalid','findphone_refused','findphone_duplicates','findphone_audio_errors','findphone_interrupted','findphone_timeouts','findphone_completed'):
+        if type(row.get(k)) is int and 0<=row[k]<=1000000000:result[k]=row[k]
+    if row.get('notification_sms_listener_state') in ('disabled','listening','unavailable','registration-failed'):result['notification_sms_listener_state']=row['notification_sms_listener_state']
+    if row.get('notification_source') in ('ayatana','canonical','lomiri'):result['notification_source']=row['notification_source']
+    if row.get('notification_source_state') in ('disabled','waiting-subscription','waiting-source','available','unavailable','permission-denied','timeout','invalid-menu','backend-error','stale','subscription-ended'):
+        result['notification_source_state']=row['notification_source_state']
+    for k in ('notification_inventory_checks','notification_inventory_success','notification_inventory_errors',
+              'notification_updates_added','notification_updates_modified','notification_updates_removed',
+              'notification_update_acks','notification_update_errors','notification_update_ambiguous',
+              'notification_attribute_requests','notification_attribute_responses','notification_attribute_errors',
+              'notification_data_acks','notification_data_errors','notification_data_timeouts',
+              'notification_actions_refused','notification_deferred_calls','notification_subscription_requests',
+              'notification_cleanup_updates','notification_token_collisions',
+              'notification_phone_count','notification_source_items','notification_mirrored_count','notification_omitted_count',
+              'notification_calendar_count','notification_sms_menu_count','notification_sms_fallback_count',
+              'notification_foreground_updates','notification_background_updates','notification_calendar_updates',
+              'notification_sms_signals','notification_sms_malformed','notification_sms_menu_matches',
+              'notification_sms_fallback_added','notification_sms_expired','notification_sms_queue_dropped',
+              'notification_sms_listener_errors'):
+        if type(row.get(k)) is int and 0<=row[k]<=1000000000:result[k]=row[k]
     if row.get('call_backend_issue') in ('permission-denied','service-unavailable','timeout','no-voice-manager','dbus-unavailable','backend-error'):
         result['call_backend_issue']=row['call_backend_issue']
     if row.get('weather_source_issue') in ('cache-missing','settings-missing','current-location-disabled','cache-unreadable','cache-format','cache-stale','location-mismatch','weather-unavailable'):
@@ -444,7 +467,7 @@ def companion_report(row):
     return result
 
 def companion_config_report(db):
-    flags=('music','calls','weather','music_resume','music_resume_sms','weather_request_only','weather_fit_forecast_dates','weather_proactive_location')
+    flags=('music','calls','weather','findphone','notifications','sms_fallback','music_resume','music_resume_sms','weather_request_only','weather_fit_forecast_dates','weather_proactive_location')
     def clean(cfg):
         return {k:cfg[k] for k in flags if isinstance(cfg,dict) and type(cfg.get(k)) is bool}
     cfg=get(db,'ble_companion',{})
@@ -454,7 +477,7 @@ def companion_config_report(db):
     if active and isinstance(saved,dict):result['saved_for_active_watch']=clean(saved.get(cfg['device']))
     raw=get(db,'ble_companion_config_events',[])
     allowed=('companion-restored','companion-stopped','music-enable','music-disable','calls-enable','calls-disable','weather-enable',
-             'weather-disable','resume-enabled','resume-disabled','sms-resume-enabled','sms-resume-disabled','weather-test-requested','weather-request-only','weather-fit-forecast-dates','weather-proactive-location',
+             'weather-disable','findphone-enable','findphone-disable','notifications-enable','notifications-disable','sms-fallback-enabled','sms-fallback-disabled','resume-enabled','resume-disabled','sms-resume-enabled','sms-resume-disabled','weather-test-requested','weather-request-only','weather-fit-forecast-dates','weather-proactive-location',
              'music-resume-enabled','music-resume-disabled')
     events=[]
     if isinstance(raw,list):
@@ -465,8 +488,8 @@ def companion_config_report(db):
     return result
 
 def snapshot(db):
-    return dict(schema=17,app_version='0.50.1',exported_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
-                privacy='Structural metadata and bounded protocol event times only; excludes filenames, identifiers, paths, coordinates, credentials, FIT sample times and values.',
+    return dict(schema=19,app_version='0.52.1',exported_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
+                privacy='Structural metadata and bounded protocol event times only; excludes filenames, identifiers, paths, coordinates, credentials, FIT sample times and values, notification titles, text, app IDs and tokens.',
                 usb=report_sync(get(db,'last',{})),bluetooth=report_sync(get(db,'ble_last',{})),
                 usb_live=fields(get(db,'live',{}),STATUS_KEYS+('phase','error_class','errno','exit_code')),
                 usb_attempt=fields(usb_jobs.status(db),('mode','code','error','requested','started','finished','finished_import','transport','helper_build','phase','backend','count','total','added','error_class','errno','exit_code')),

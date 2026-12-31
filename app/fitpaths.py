@@ -3,7 +3,7 @@
 from pathlib import Path, PurePosixPath
 import xmldevice
 
-FOLDERS=('Activity','Activities','HSA','Monitor','Monitoring','Sleep','HRVStatus','Metrics','Summary','MltSport','Totals','Records','Archive','History')
+FOLDERS=('Activity','Activities','HSA','Monitor','Monitoring','Sleep','HRVStatus','Metrics','Device','Summary','MltSport','Totals','Records','Archive','History')
 HISTORY={'activity','activities','archive','history','summary','mltsport','pendinghd'}
 MAX_DIRS=512
 MAX_DEPTH=8

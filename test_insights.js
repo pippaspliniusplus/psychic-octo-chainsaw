@@ -752,7 +752,7 @@ console.log("GPSMAP live discovery-to-track-import route, exact identity and pro
 
 // Group order and transport-specific actions with multiple paired devices.
 state.page=2;state.de=false;state.gpxBleRequesting=false;
-state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.50.1"};
+state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.52.1"};
 state.bluetooth={code:"ready",devices:[{id:"gps1",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:05"},{id:"gps2",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:06"},{id:"watch",name:"Instinct 2S Solar",group:"watch"},{id:"bpm",name:"Index BPM",group:"bpm"},{id:"scale",name:"Index S2",group:"scale"}]};
 state.info={gpx:{online:true},gpx_ble:{online:true},trusted:[],last:{}};
 let grouped=app.buildRows();
@@ -778,6 +778,17 @@ state.bluetooth.companion.call_latency={detect_to_update:{last_ms:124},detect_to
 let updatedCalls=app.buildRows();
 assert(updatedCalls.some(x=>x.heading==="Call delivery timing"&&x.body.includes("124 ms")&&x.body.includes("450 ms")));
 assert(updatedCalls.some(x=>x.heading==="Call outcomes"&&x.body.includes("0 / 2")));
+// v0.51.1: independent SMS fallback, calendar categories and foreground alert feedback.
+state.bluetooth.companion_config.notifications=true;
+const fallbackRow=app.buildRows().find(x=>x.action==="ble_sms_fallback");
+assert(fallbackRow&&fallbackRow.value===true);
+app.act(fallbackRow);assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_sms_fallback",true]]);
+state.bluetooth.companion_config.sms_fallback=true;
+Object.assign(state.bluetooth.companion,{notification_sms_listener_state:"listening",notification_sms_signals:1,notification_sms_fallback_added:1,notification_calendar_count:2,notification_foreground_updates:3});
+assert(app.buildRows().some(x=>x.heading==="SMS fallback status"&&x.body.includes("listening")&&x.body.includes("1 / 0 / 1")));
+assert(app.buildRows().some(x=>x.heading==="Calendar reminders and alerts"&&x.body.includes(": 2")&&x.body.includes(": 3")));
+delete state.bluetooth.companion_config.sms_fallback;delete state.bluetooth.companion_config.notifications;
+console.log("SMS fallback toggle, calendar and foreground diagnostics UI passed");
 // v0.49: separate opt-in and weather data source/transfer feedback.
 let weatherRow=app.buildRows().find(x=>x.action==="ble_weather_enable");
 assert(weatherRow&&weatherRow.value==="watch");
@@ -841,7 +852,7 @@ let generic=grouped.filter(x=>x.action==="ble_sync");
 assert.deepStrictEqual(generic.map(x=>x.value),["watch","bpm"]);
 assert(!grouped.some(x=>x.action==="gpx_pull")); // the connected mass-storage device is a watch
 assert(grouped.some(x=>x.action==="sync"&&x.value==="usb-watch"));
-assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.50.1"));
+assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.52.1"));
 state.info.usb_attempt={group:"watch",mode:"verify",code:"failed",requested:1798580346,started:1798580350,finished:1798580355,error:"worker-exit",phase:"listing",exit_code:1};
 let failedUsb=app.buildRows();
 assert(failedUsb.some(x=>x.heading==="Latest USB attempt · USB import process stopped unexpectedly"));
@@ -854,7 +865,7 @@ state.info.usb_attempt={};state.info.usb_pending=false;
 delete state.live.helper_build;
 assert(app.buildRows().some(x=>x.heading==="Update USB helper"));
 assert(!app.buildRows().some(x=>x.action==="verify"));
-state.live.helper_build="0.50.1";
+state.live.helper_build="0.52.1";
 
 let recovery=grouped.find(x=>x.action==="ble_recovery");assert(recovery&&recovery.value==="watch");
 app.act(recovery);assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_recovery","watch"]]);
@@ -916,6 +927,11 @@ assert(healthRows.some(x=>x.heading==="Full catalog request"&&x.body==="Accepted
 assert(healthRows.some(x=>x.heading==="Watch file catalog"&&x.body.includes("Health Snapshot · 1 available / 0 new / 0 known / 1 rejected")&&x.body.includes("FIT type 99 · 1 available · not selected")));
 assert(healthRows.some(x=>x.heading==="Sync health data (active session)"&&x.action==="ble_recovery"));
 console.log("Watch health catalog counts, rejected snapshots and active recovery action passed");
+Object.assign(state.info.ble_last,{solar_available:50,solar_remaining:18,solar_added:32,solar_known:0,solar_complete:false});
+assert(app.buildRows().some(x=>x.heading==="Solar history sync"&&x.body.includes("32/50")&&x.body.includes("18 references still unresolved")));
+Object.assign(state.info.ble_last,{solar_remaining:0,solar_added:18,solar_known:32,solar_complete:true});
+assert(app.buildRows().some(x=>x.heading==="Solar history sync"&&x.body.includes("50/50")&&x.body.includes("All listed solar references verified")));
+console.log("Incomplete and complete solar reference coverage UI passed");
 
 state.info.ble_last={finished:1,group:"watch",helper_build:"0.34.0",catalog_read:true,total:0,added:0,skipped:0,failed:0,error:"no-files",catalog_types:[],catalog_attempts:[{session:"standard",filter:null,status:null,bytes:0,entries:0,fit:0,supported:0},{session:"standard",filter:3,status:0,bytes:16,entries:0,fit:0,supported:0},{session:"standard",filter:0,status:-1,bytes:32,entries:1,fit:0,supported:0,types:[{type:12,subtype:7,count:1}]}]};
 app.act(app.buildRows().find(x=>x.heading==="Watch directory attempts"));
