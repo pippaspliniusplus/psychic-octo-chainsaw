@@ -120,8 +120,8 @@ def health_trends(files,days,start_stamp,stop_stamp,fitness_files=None):
         else:
             en,de=en+' · daily mean',de+' · Tagesmittel'
         c=metric(key,en,de,unit,color,daily_mean,days,
-                 limits=[0,100] if key in ('stress','body_battery') else None,ranges=ranges)
-        if key in wellness.BREATHING_KEYS:
+                 limits=[0,max(100,max(r[1] for r in ranges.values()))] if key=='solar_intensity' else [0,100] if key in ('stress','body_battery') else None,ranges=ranges)
+        if key in wellness.BREATHING_KEYS or key=='solar_intensity':
             # Keep raw sample counts and extrema distinct from the range of
             # daily means. No sample-density weighting of period averages.
             c['measured'].update(sample_count=sum(len(nums) for nums in buckets.values()),
@@ -366,7 +366,7 @@ def annual_health(monthly):
             group['ranges'][i]=(min(vals),max(vals))
             group['days']+=len(vals);group['total']+=sum(vals)
             group['minima'].append(min(vals));group['maxima'].append(max(vals))
-            if key in wellness.BREATHING_KEYS and 'sample_count' in c['measured']:
+            if (key in wellness.BREATHING_KEYS or key=='solar_intensity') and 'sample_count' in c['measured']:
                 z=c['measured']
                 group['sample_count']=group.get('sample_count',0)+z['sample_count']
                 group['sample_minimum']=min(group.get('sample_minimum',z['sample_minimum']),z['sample_minimum'])
@@ -433,8 +433,10 @@ def annual_health(monthly):
             template=dict(template,en=en+' · monthly mean',de=de+' · Monatsmittel')
             measured=dict(days=g['days'],mean=g['total']/g['days'],
                           minimum=min(g['minima']),maximum=max(g['maxima']))
-            if key in wellness.BREATHING_KEYS and 'sample_count' in g:
+            if (key in wellness.BREATHING_KEYS or key=='solar_intensity') and 'sample_count' in g:
                 measured.update({field:g[field] for field in ('sample_count','sample_minimum','sample_maximum')})
+            if key=='solar_intensity' and 'sample_maximum' in measured:
+                template=dict(template,range=[0,max(100,measured['sample_maximum'])])
             chart=monthly_chart(template,g['points'],measured,ranges=g['ranges'])
         charts.append(chart)
     # Keep the metric order consistent even when a metric first appears later.

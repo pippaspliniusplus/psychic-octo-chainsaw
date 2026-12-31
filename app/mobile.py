@@ -259,7 +259,7 @@ def directories(root,notes):
 
 
 def cache_signature(st):
-    return f'archive-history-v14:{time.tzname}:{time.timezone}:{time.altzone}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}'
+    return f'archive-history-v15:{time.tzname}:{time.timezone}:{time.altzone}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}'
 
 def cached(db,path):
     st=path.stat()
@@ -512,7 +512,7 @@ def daily_health(day):
         scale_rows,scale_conflicts,scale_status=selected_scale_history(db)
         bpm_rows,bpm_conflicts,bpm_status=selected_bpm_history(db)
         manual_pulse_rows=manual.rows(db,"pulse")
-    result=wellness.daily(day,files,fitness_files)
+    result=wellness.daily(day,files,fitness_files,now=int(time.time()))
     result['scale']=dict(scale.daily_health(day,scale_rows,scale_conflicts),**scale_status)
     result['bpm']=dict(bloodpressure.daily_health(day,bpm_rows,bpm_conflicts),**bpm_status)
     result['manual_pulse']=manual.pulse_daily(day,manual_pulse_rows)
@@ -641,6 +641,11 @@ def state():
         if time.time()-ble.get('heartbeat',0)>STALE:
             ble={'code':'helper-offline','devices':[],'auto':get(db,'ble_auto')}
         ble.pop('heartbeat',None)
+        # 0.51.2 experimental timelines are not needed to render the UI.
+        # Ignore a residual timeline from that helper, without mutating SQLite.
+        companion=ble.get('companion')
+        if isinstance(companion,dict) and 'notification_update_events' in companion:
+            ble['companion']={k:v for k,v in companion.items() if k!='notification_update_events'}
         ble['pending']=bool(get(db,'ble_request'))
         ble['companion_config']=get(db,'ble_companion',{})
         ble['weather_test']=diagnostics.weather_test_report(get(db,'ble_weather_test_last',{}))
@@ -649,7 +654,7 @@ def state():
                     free=round(shutil.disk_usage(DATA).free/2**30,2),
                     revision=get(db,'revision',0),last=get(db,'last',{}))
 
-COMPANION_FLAGS=('music','calls','weather','music_resume','music_resume_sms','weather_request_only','weather_fit_forecast_dates','weather_proactive_location')
+COMPANION_FLAGS=('music','calls','weather','findphone','notifications','sms_fallback','music_resume','music_resume_sms','weather_request_only','weather_fit_forecast_dates','weather_proactive_location')
 
 def companion_flags(cfg):
     # Only boolean feature choices, never a transient test authorization.
@@ -699,6 +704,12 @@ def change(key,value):
                 return False
             put(db,'export_last',{'id':value,'code':'export-pending'})
             put(db,'export_request',[value,time.time()])
+        elif key=='ble_sms_fallback':
+            cfg=get(db,'ble_companion',{})
+            if not isinstance(cfg,dict) or not cfg.get('device') or cfg.get('notifications') is not True or type(value) is not bool:return False
+            cfg['sms_fallback']=value
+            put(db,'ble_companion',cfg);save_companion(db,cfg)
+            companion_config_event(db,'sms-fallback-enabled' if value else 'sms-fallback-disabled',cfg)
         elif key in ('ble_music_resume','ble_music_resume_sms'):
             cfg=get(db,'ble_companion',{})
             if (not isinstance(cfg,dict) or not cfg.get('device') or cfg.get('music') is not True
@@ -729,7 +740,7 @@ def change(key,value):
             put(db,'ble_companion',cfg)
             save_companion(db,cfg)
             companion_config_event(db,key.removeprefix('ble_').replace('_','-'),cfg)
-        elif key in ('ble_companion_start','ble_companion_stop','ble_music_enable','ble_music_disable','ble_calls_enable','ble_calls_disable','ble_weather_enable','ble_weather_disable'):
+        elif key in ('ble_companion_start','ble_companion_stop','ble_music_enable','ble_music_disable','ble_calls_enable','ble_calls_disable','ble_weather_enable','ble_weather_disable','ble_notifications_enable','ble_notifications_disable','ble_findphone_enable','ble_findphone_disable'):
             cfg=get(db,'ble_companion',{})
             if not isinstance(cfg,dict):cfg={}
             if key=='ble_companion_stop':
@@ -738,11 +749,12 @@ def change(key,value):
                 put(db,'ble_companion',{})
                 companion_config_event(db,'companion-stopped',{})
                 return True
-            if key in ('ble_music_disable','ble_calls_disable','ble_weather_disable'):
+            if key in ('ble_music_disable','ble_calls_disable','ble_weather_disable','ble_notifications_disable','ble_findphone_disable'):
                 if not cfg.get('device'):return False
                 cancel_weather_test(db,cfg)
                 cfg[key.split('_')[1]]=False
                 if key=='ble_weather_disable':cfg.pop('weather_proactive_location',None)
+                if key=='ble_notifications_disable':cfg.pop('sms_fallback',None)
                 if key in ('ble_music_disable','ble_calls_disable'):
                     cfg.pop('music_resume',None);cfg.pop('music_resume_sms',None)
                 put(db,'ble_companion',cfg)
@@ -752,7 +764,7 @@ def change(key,value):
             ble=get(db,'ble_live',{})
             if time.time()-ble.get('heartbeat',0)>STALE or not isinstance(value,str) or not any(d.get('id')==value and (d.get('group') or device_group(d.get('name')))=='watch' and fit_sync_device(d) for d in ble.get('devices',[])):
                 return False
-            if key in ('ble_music_enable','ble_calls_enable','ble_weather_enable') and cfg.get('device')!=value:
+            if key in ('ble_music_enable','ble_calls_enable','ble_weather_enable','ble_notifications_enable','ble_findphone_enable') and cfg.get('device')!=value:
                 return False
             if cfg.get('device')==value and key=='ble_companion_start':return True
             save_companion(db,cfg)
@@ -760,7 +772,7 @@ def change(key,value):
             if cfg.get('device')!=value:
                 cfg=saved_companion(db,value)
             cfg=dict(device=value,**companion_flags(cfg))
-            if key in ('ble_music_enable','ble_calls_enable','ble_weather_enable'):cfg[key.split('_')[1]]=True
+            if key in ('ble_music_enable','ble_calls_enable','ble_weather_enable','ble_notifications_enable','ble_findphone_enable'):cfg[key.split('_')[1]]=True
             put(db,'ble_companion',cfg)
             save_companion(db,cfg)
             companion_config_event(db,'companion-restored' if key=='ble_companion_start' else key.removeprefix('ble_').replace('_','-'),cfg)

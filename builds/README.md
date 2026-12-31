@@ -1,11 +1,18 @@
 # openExpress-UT development builds
 
-**Latest development build: 0.50.1 (call and mailbox SMS music recovery physically validated).** All archived versions are experimental and unsigned. Back up your private app data before upgrading. Historical packages are provided for reference, not as recommendations to downgrade.
+**Latest development build: 0.52.1 (complete exposed solar retrieval verified; native watch solar display pending).** All archived versions are experimental and unsigned. Back up your private app data before upgrading. Historical packages are provided for reference, not as recommendations to downgrade.
 
-Download the complete ZIP, extract it, and follow the version-specific README. For recent versions use `bash install-phone.sh` on Ubuntu Touch; a standalone Click does not upgrade helper services. Version 0.39.0 has a reported startup crash; use 0.39.1 or later. Bluetooth historical sports activity import remains unresolved in 0.50.1; the ExploreSync fault-isolation path is experimental. The public 0.44.0–0.50.1 ZIPs have privacy-redacted documentation and example fixture names; their Click packages are unchanged.
+Download the complete ZIP, extract it, and follow the version-specific README. For recent versions use `bash install-phone.sh` on Ubuntu Touch; a standalone Click does not upgrade helper services. Versions 0.39.0 and 0.51.2 have reported startup failures; use a later build. Bluetooth historical sports activity import remains unresolved in 0.52.1; the ExploreSync fault-isolation path is experimental. The public 0.44.0–0.52.1 ZIPs have privacy-redacted documentation and example fixture names; their Click packages are unchanged.
 
 | Version | Complete source / installer ZIP | Click package | SHA-256 |
 |---|---|---|---|
+| 0.52.1 | [ZIP](0.52.1/openExpress-UT-0.52.1.zip) | [Click](0.52.1/openexpress.private_0.52.1_all.click) | [Checksums](0.52.1/SHA256SUMS) |
+| 0.52.0 | [ZIP](0.52.0/openExpress-UT-0.52.0.zip) | [Click](0.52.0/openexpress.private_0.52.0_all.click) | [Checksums](0.52.0/SHA256SUMS) |
+| 0.51.4 | [ZIP](0.51.4/openExpress-UT-0.51.4.zip) | [Click](0.51.4/openexpress.private_0.51.4_all.click) | [Checksums](0.51.4/SHA256SUMS) |
+| 0.51.3 | [ZIP](0.51.3/openExpress-UT-0.51.3.zip) | [Click](0.51.3/openexpress.private_0.51.3_all.click) | [Checksums](0.51.3/SHA256SUMS) |
+| 0.51.2 | [ZIP](0.51.2/openExpress-UT-0.51.2.zip) | [Click](0.51.2/openexpress.private_0.51.2_all.click) | [Checksums](0.51.2/SHA256SUMS) |
+| 0.51.1 | [ZIP](0.51.1/openExpress-UT-0.51.1.zip) | [Click](0.51.1/openexpress.private_0.51.1_all.click) | [Checksums](0.51.1/SHA256SUMS) |
+| 0.51.0 | [ZIP](0.51.0/openExpress-UT-0.51.0.zip) | [Click](0.51.0/openexpress.private_0.51.0_all.click) | [Checksums](0.51.0/SHA256SUMS) |
 | 0.50.1 | [ZIP](0.50.1/openExpress-UT-0.50.1.zip) | [Click](0.50.1/openexpress.private_0.50.1_all.click) | [Checksums](0.50.1/SHA256SUMS) |
 | 0.50.0 | [ZIP](0.50.0/openExpress-UT-0.50.0.zip) | [Click](0.50.0/openexpress.private_0.50.0_all.click) | [Checksums](0.50.0/SHA256SUMS) |
 | 0.49.9 | [ZIP](0.49.9/openExpress-UT-0.49.9.zip) | [Click](0.49.9/openexpress.private_0.49.9_all.click) | [Checksums](0.49.9/SHA256SUMS) |

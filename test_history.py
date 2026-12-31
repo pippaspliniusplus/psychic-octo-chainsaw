@@ -125,7 +125,7 @@ class Recovery(unittest.TestCase):
         self.assertEqual(len(mobile.scan()['rows']),3)
         self.assertEqual(len(mobile.scan()['snapshots']),1)
         self.assertEqual(len(list(mobile.INBOX.glob('*.fit'))),4)
-        self.assertEqual([i for i in data_requests(a) if i in (3,4,5)],[5,4,3])
+        self.assertEqual([i for i in data_requests(a) if i in (3,4,5)],[3,5,4])
     def test_optional_probe_failure_does_not_prevent_standard_recovery(self):
         class ProbeFailure(ActivePeer):
             def __init__(self):

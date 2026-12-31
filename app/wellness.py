@@ -12,8 +12,8 @@ import math
 import fit
 import training
 
-FILE_TYPES = frozenset((15,28,32,44,49,68))
-FOLDERS = ('Monitor','Monitoring','Sleep','HRVStatus','Metrics')
+FILE_TYPES = frozenset((15,28,32,44,49,58,68))
+FOLDERS = ('Monitor','Monitoring','Sleep','HRVStatus','Metrics','Device')
 MESSAGES = frozenset((55,103,198,211,227,229,269,275,297,305,306,307,308,314,346,370,371,384,411)) | training.MESSAGES
 METRICS = (
     ('heart_rate','Heart rate','Herzfrequenz','bpm','#e68587',300),
@@ -22,6 +22,7 @@ METRICS = (
     ('spo2','Blood oxygen saturation (SpO₂)','Sauerstoffsättigung (SpO₂)','%','#63b9e8',900),
     ('respiration','Respiration rate','Atemfrequenz','breaths/min','#67cdbd',300),
     ('hrv','Overnight HRV','Nächtliche HFV','ms','#ab96e8',900),
+    ('solar_intensity','Solar intensity','Solarintensität','%','#e5b54d',900),
 )
 # These two metrics use sparse, time-stamped monitor/metrics/sleep samples.
 # FIT 269 #0 is percent, 297 #0 is breaths/min scaled by 100. Arrays 305
@@ -147,9 +148,30 @@ STAGES = {0:('Unmeasurable','Nicht messbar','#6f8691'),
 STATUS = {0:('No status','Kein Status'),1:('Poor','Schlecht'),2:('Low','Niedrig'),
           3:('Unbalanced','Unausgeglichen'),4:('Balanced','Ausgeglichen')}
 
+def solar_samples(data):
+    """Garmin community FIT profile 318: field 0 uint16 / 100, timestamp
+    field 253 uint32. Require typed scalar fields and an absolute FIT time.
+    No lux-hour or battery gain estimate without a verified integration interval.
+    """
+    valid=[]
+    def definition(n,big,fields,dev):
+        if n==318:
+            valid.append(fields.count((0,2,132))==1 and fields.count((253,4,134))==1)
+    points={}
+    for n,v in fit.iter_messages(data,wanted=(318,),arrays=(318,),definition=definition):
+        percent,stamp=v.get(0),v.get(253)
+        if type(percent) is int and 0<=percent<65535 and type(stamp) is int and 0x10000000<=stamp<0xffffffff:
+            points[stamp+fit.FIT_EPOCH_OFFSET]=percent/100
+    # The generic parser returns field numbers, not a local-definition ID.
+    # A conflicting layout makes the scalars ambiguous; reject, not guess.
+    return points if valid and all(valid) else {}
+
+
 def is_wellness(report,data=None):
     if report.file_type not in FILE_TYPES:
         return False
+    if report.file_type==58:
+        return data is not None and 318 in report.messages and bool(solar_samples(data))
     # Metrics is a broad file class. Retain only files containing relevant
     # daily wellness messages, not unrelated training/readiness/device metrics.
     if report.file_type == 44:
@@ -238,7 +260,10 @@ def decode(data,report=None):
     def add(key,t,x):
         if t is not None and x is not None:
             series[key][t]=x
-    for n,v in fit.iter_messages(data,wanted=MESSAGES,arrays=(305,306,307,308,314)):
+    if 318 in report.messages:
+        for t,x in solar_samples(data).items():add('solar_intensity',t,x)
+    # Device logs can carry unrelated proprietary data; decode solar only.
+    for n,v in fit.iter_messages(data,wanted=() if report.file_type==58 else MESSAGES,arrays=(305,306,307,308,314)):
         t=ts(v.get(253))
         if n==229:
             fitness.extend(fitness_record(v))
@@ -352,7 +377,7 @@ def decode(data,report=None):
                 305:('spo2',1,100,1,False),306:('stress',1,100,1,True),
                 307:('respiration',1,None,100,False),308:('heart_rate',2,255,1,False),
                 314:('body_battery',1,100,1,True)}[n]
-            if key in BREATHING_KEYS:
+            if key in BREATHING_KEYS or key=='solar_intensity':
                 t=breathing_stamp(v.get(253))
             step=val(v.get(0))
             readings=values(v.get(field))
@@ -442,13 +467,15 @@ def chart(key,year_start,year_end,points,meta,unit='clock'):
     if data:
         nums=[p[1] for p in data]
         measured={'minimum':min(nums),'maximum':max(nums),'sample_average':sum(nums)/len(nums),'latest':nums[-1]}
-        if key in BREATHING_KEYS:
+        if key in BREATHING_KEYS or key=='solar_intensity':
             measured.update(sample_count=len(nums),first_stamp=year_start+data[0][0],
                             latest_stamp=year_start+data[-1][0])
     result=dict(key=key,en=en,de=de,unit=u,color=color,measured=measured,
                 points=thin(data),xunit=unit,xmax=year_end-year_start,gap=gap)
     if key in ('stress','body_battery'):
         result['range']=[0,100]
+    if key=='solar_intensity' and data:
+        result['range']=[0,max(100,measured['maximum'])]
     if unit=='clock':
         # The labels show the actual local clock, including DST hour repeats.
         result['ticks']=[[int((year_end-year_start)*i/4),dt.datetime.fromtimestamp(year_start+(year_end-year_start)*i/4).strftime('%H:%M')] for i in range(5)]
@@ -863,7 +890,7 @@ def sleep_for_day(nights,stages):
             unique.append(n)
     return [sleep_payload(n,stages) for n in sorted(unique,key=lambda n:n['start'])]
 
-def daily(day,files,fitness_files=None):
+def daily(day,files,fitness_files=None,now=None):
     """Produce the day view using actual measurement times."""
     start,end=day_bounds(day)
     merged=merge(files)
@@ -929,6 +956,14 @@ def daily(day,files,fitness_files=None):
                 training=training.daily_cards(day,files if fitness_files is None else fitness_files),
                 resting=max(today_rest,default=(0,{}),key=lambda p:p[0])[1],
                 hrv_status=status,message_ids=sorted(diagnostics))
+    if now is not None and day_key(now)==day:
+        # Comparison to the native watch glance, not a reconstruction of its
+        # firmware graph. Exactly six elapsed hours even across local midnight
+        # or a daylight-saving transition; no interpolation or fabricated zero.
+        stop=int(now)+1
+        meta=next(m for m in METRICS if m[0]=='solar_intensity')
+        rolling=chart('solar_intensity',stop-21600,stop,points['solar_intensity'],meta)
+        result['solar_six_hours']=rolling
     dated_scores=[(t,v) for t,v in scores.items() if start<=t<end]
     if dated_scores:
         result['sleep_score']=max(dated_scores)[1]

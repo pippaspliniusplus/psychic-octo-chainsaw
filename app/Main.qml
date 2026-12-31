@@ -490,7 +490,7 @@ MainView {
         var z=m.measured||{}, unit=m.unit==="count"?"":m.unit==="days"?t("days","Tage"):healthUnit(m), suffix=unit?" "+unit:""
         if(m.fitness_trend) return fitnessText(m,days)
         if(m.training_trend) return trainingText(m,days)
-        if(isBreathing(m.key)) return breathingText(m,days)
+        if(isBreathing(m.key) || m.key==="solar_intensity") return breathingText(m,days)
         if(m.health_total) {
             var text=(isCalorie(m.key)?calorieTitle(m,z,true):m.estimated?t("Estimated total","Geschätzte Summe"):t("Recorded total","Erfasste Summe"))+" "+trackingNumber(m,z.total)+suffix
             text+="\n"+z.days+"/"+days+" "+t("recorded days","Tage mit Messwerten")
@@ -1115,6 +1115,16 @@ MainView {
                     pulseSection(h.manual_pulse)
                     scaleSection(h.scale)
                     breathingSection(dailyMetrics)
+                    var solar=dailyMetrics.filter(function(m){return m.key==="solar_intensity"})
+                    section(t("SOLAR CHARGING","SOLARLADUNG"))
+                    if(solar.length) add(t("Solar intensity (%)","Solarintensität (%)"),breathingText(solar[0]),"",solar[0],"chart")
+                    else add(t("Solar intensity not recorded","Keine Solarintensität erfasst"),t("Sync a solar watch over USB or verify Bluetooth files to import available Device logs.","Solaruhr per USB synchronisieren oder Bluetooth-Dateien prüfen, um verfügbare Gerätelogs zu importieren."))
+                    if(h.solar_six_hours) {
+                        var recentSolar=h.solar_six_hours
+                        if(recentSolar.points.length) add(t("Solar intensity · last 6 hours (%)","Solarintensität · letzte 6 Stunden (%)"),breathingText(recentSolar),"",recentSolar,"chart")
+                        else add(t("Last 6 hours · no imported solar samples","Letzte 6 Stunden · keine importierten Solarwerte"),t("Compare with the watch's Solar Intensity glance after syncing. Darkness alone does not prove a missing reading was zero.","Nach dem Sync mit der Solarintensitätsansicht der Uhr vergleichen. Dunkelheit allein bedeutet nicht, dass ein fehlender Messwert null war."))
+                    }
+
                     trainingSection(h.training||[])
                     section(t("ACTIVITY TRACKING","AKTIVITÄTSTRACKING"))
                     for(i=0;i<dailyTotals.length;i++) {
@@ -1137,7 +1147,7 @@ MainView {
                     if(present(rest.recorded)) add(t("Recorded resting heart rate","Gespeicherte Ruheherzfrequenz"),healthValue(rest.recorded)+" bpm")
                     for(i=0;i<dailyMetrics.length;i++) {
                         var dm=dailyMetrics[i]
-                        if(isBreathing(dm.key)) continue
+                        if(isBreathing(dm.key) || dm.key==="solar_intensity") continue
                         add((de?dm.de:dm.en)+" ("+healthUnit(dm)+")",metricValue(dm),"",dm,"chart")
                     }
                     if(sleep.length || present(h.sleep_score)) section(t("SLEEP","SCHLAF"))
@@ -1511,8 +1521,8 @@ MainView {
                     var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
                     add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
                 }
-                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.50.1") {
-                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.50.1 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.50.1-ZIP ausführen, nicht nur Click installieren."))
+                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.52.1") {
+                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.52.1 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.52.1-ZIP ausführen, nicht nur Click installieren."))
                 }
                 else if(!gpBusy && !info.usb_pending) {
                     add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
@@ -1579,8 +1589,9 @@ MainView {
                     var cLabel=cst==="connected"?t("Connected","Verbunden"):cst==="connecting"?t("Connecting","Verbindet"):cst==="paused-for-sync"?t("Paused for sync","Für Sync pausiert"):cst==="retry-wait"?t("Reconnecting","Verbindet erneut"):t("Waiting for watch","Warte auf Uhr")
                     add(t("Companion connection · experimental","Begleitverbindung · experimentell"),cLabel+(cs.retry_seconds?" · "+cs.retry_seconds+" s":"")+(cs.error?" · "+cs.error:"")+(cs.connected_seconds?"\n"+t("Connected for","Verbunden seit")+" "+Math.floor(cs.connected_seconds/60)+" min":"")+((cs.link_failures||cs.intentional_disconnects)?"\n"+t("Unexpected / intentional disconnects","Unerwartete / geplante Trennungen")+": "+(cs.link_failures||0)+" / "+(cs.intentional_disconnects||0):""))
                     var on=t("On","An"), off=t("Off","Aus")
-                    var featureSummary=t("Music","Musik")+": "+(cc.music?on:off)+" · "+t("Calls","Anrufe")+": "+(cc.calls?on:off)+" · "+t("Weather","Wetter")+": "+(cc.weather?on:off)
-                    if(!cc.music&&!cc.calls&&!cc.weather) featureSummary+="\n"+t("No companion services enabled. Enable the features below.","Keine Funktionen aktiviert. Gewünschte Funktionen unten einschalten.")
+                    var featureSummary=t("Music","Musik")+": "+(cc.music?on:off)+" · "+t("Calls","Anrufe")+": "+(cc.calls?on:off)+" · "+t("Weather","Wetter")+": "+(cc.weather?on:off)+" · "+t("Notifications","Benachrichtigungen")+": "+(cc.notifications?on:off)
+                    if(!cc.music&&!cc.calls&&!cc.weather&&!cc.notifications&&!cc.findphone) featureSummary+="\n"+t("No companion services enabled. Enable the features below.","Keine Funktionen aktiviert. Gewünschte Funktionen unten einschalten.")
+                    featureSummary+=" · "+t("Find phone","Telefon finden")+": "+(cc.findphone?on:off)
                     add(t("Companion services","Begleitfunktionen"),featureSummary,"","","","companion-features")
                     if(cc.weather) {
                         add(t("Test weather synchronization","Wetter-Synchronisation testen"),
@@ -1619,6 +1630,17 @@ MainView {
                         add(t("Call delivery timing","Anruf-Übertragungszeiten"),callTiming)
                         add(t("Disable call controls","Anrufsteuerung deaktivieren"),t("Keep music controls and companion connection","Musiksteuerung und Begleitverbindung beibehalten"),"ble_calls_disable",true)
                     } else add(t("Enable call controls","Anrufsteuerung aktivieren"),t("Allow accepting or declining incoming cellular calls. No caller ID or call audio.","Eingehende Mobilfunkanrufe annehmen oder ablehnen. Keine Anrufer-ID oder Gesprächsaudios."),"ble_calls_enable",cc.device)
+                    if(cc.notifications) {
+                        var noticeCount=cs.notification_phone_count!==undefined?cs.notification_phone_count:"—"
+                        add(t("Notifications · experimental","Benachrichtigungen · experimentell"),
+                            (cs.notification_subscribed?t("Watch subscribed","Uhr angemeldet"):t("Waiting for watch subscription","Warte auf Anmeldung der Uhr"))+" · "+(cs.notification_source_state||"waiting-source")+(cs.notification_source?" · "+cs.notification_source:"")+"\n"+t("Phone menu / sent to watch","Telefonmenü / an Uhr gesendet")+": "+noticeCount+" / "+(cs.notification_mirrored_count!==undefined?cs.notification_mirrored_count:"—")+"\n"+t("Data ACKs / errors","Datenbestätigungen / Fehler")+": "+(cs.notification_data_acks||0)+" / "+((cs.notification_data_errors||0)+(cs.notification_data_timeouts||0)+(cs.notification_attribute_errors||0))+(cs.notification_transport_failed?" · "+t("Transfer stopped; reconnect to retry","Übertragung gestoppt; neu verbinden"):""))
+                        add(t("SMS arrival fallback","SMS-Eingangsbenachrichtigung"),
+                            (cc.sms_fallback===true?on:off)+" · "+t("If the phone menu misses an incoming SMS, share a temporary sender and text preview directly from its arrival signal. Automatically expires after two minutes.","Wenn eine neue SMS im Telefonmenü fehlt, Absender und Textvorschau vorübergehend aus dem Eingangssignal senden. Läuft nach zwei Minuten ab."),
+                            "ble_sms_fallback",cc.sms_fallback!==true,"","sms-fallback-toggle")
+                        if(cc.sms_fallback===true) add(t("SMS fallback status","SMS-Eingangsstatus"),(cs.notification_sms_listener_state||"waiting")+" · "+t("Signals / matched in menu / fallback sent","Signale / im Menü erkannt / Ersatz gesendet")+": "+(cs.notification_sms_signals||0)+" / "+(cs.notification_sms_menu_matches||0)+" / "+(cs.notification_sms_fallback_added||0))
+                        add(t("Calendar reminders and alerts","Kalendererinnerungen und Alarme"),t("Missed calendar reminders in phone menu","Verpasste Kalendererinnerungen im Telefonmenü")+": "+(cs.notification_calendar_count!==undefined?cs.notification_calendar_count:"—")+"\n"+t("New alert requests","Neue Alarmanforderungen")+": "+(cs.notification_foreground_updates||0)+" · "+t("Enable vibration on the watch for texts and apps.","Vibration an der Uhr für SMS und Apps aktivieren."))
+                        add(t("Disable notification sync","Benachrichtigungen deaktivieren"),t("Stops sharing notification text with this watch. Phone messages are unchanged.","Sendet keine Nachrichtentexte mehr an diese Uhr. Telefonmeldungen bleiben unverändert."),"ble_notifications_disable",true)
+                    } else add(t("Enable notification sync","Benachrichtigungen aktivieren"),t("Share titles and text from the phone's message menu with this paired watch, including when locked. Read-only; no replies or phone dismissal.","Titel und Text aus dem Telefon-Nachrichtenmenü an diese Uhr senden, auch bei gesperrtem Telefon. Nur Lesen; keine Antworten oder Löschung am Telefon."),"ble_notifications_enable",cc.device)
                     if(cc.weather) {
                         var requestOnly=cc.weather_request_only!==false, forecastDates=cc.weather_fit_forecast_dates!==false
                         var locationPush=cc.weather_proactive_location===true
@@ -1654,6 +1676,12 @@ MainView {
                         add(t("Weather protocol timeline","Wetter-Protokollverlauf"),events.length?t("Latest event: ","Letztes Ereignis: ")+events[events.length-1].event+" · "+new Date(events[events.length-1].utc_ms).toLocaleTimeString()+"\n"+events.length+" "+t("events in exported diagnostics","Ereignisse im Diagnoseexport"):t("No events yet","Noch keine Ereignisse"))
                         add(t("Disable weather sync","Wetter-Sync deaktivieren"),t("Keep music, calls and companion connection","Musik, Anrufe und Begleitverbindung beibehalten"),"ble_weather_disable",true)
                     } else add(t("Enable weather sync","Wetter-Sync aktivieren"),t("Send the Weather app’s current-location forecast and cached location to the selected watch on request. No live GPS or Garmin login.","Standortvorhersage und gespeicherten Standort der Wetter-App auf Anfrage an die ausgewählte Uhr senden. Kein Live-GPS und keine Garmin-Anmeldung."),"ble_weather_enable",cc.device)
+                    if(cc.findphone) {
+                        var fpState=cs.findphone_state||"idle"
+                        var fpLabels={"idle":t("Waiting for watch","Warte auf Uhr"),"playing":t("Alert playing","Signal wird abgespielt"),"cancelled":t("Cancelled","Abgebrochen"),"timeout":t("Timed out","Zeit abgelaufen"),"interrupted":t("Interrupted","Unterbrochen"),"audio-error":t("Audio error","Audiofehler"),"completed":t("Completed","Beendet")}
+                        add(t("Find my phone","Telefon finden"),(fpLabels[fpState]||fpState)+" · "+t("Requests / alerts / cancels","Anfragen / Signale / Abbrüche")+": "+(cs.findphone_requests||0)+" / "+(cs.findphone_started||0)+" / "+(cs.findphone_cancels||0)+(cs.findphone_audio_available===false&&cst==="connected"?"\n"+t("PulseAudio player unavailable","PulseAudio-Player nicht verfügbar"):""))
+                        add(t("Disable Find my phone","Telefon finden deaktivieren"),t("Stop local alerts. Other services stay enabled.","Lokale Signale stoppen. Andere Funktionen bleiben aktiv."),"ble_findphone_disable",true)
+                    } else add(t("Enable Find my phone","Telefon finden aktivieren"),t("Allow the paired watch to play a local alert for up to 30 seconds. Uses phone audio settings.","Der gekoppelten Uhr ein lokales Signal bis zu 30 Sekunden erlauben. Nutzt Telefontoneinstellungen."),"ble_findphone_enable",cc.device)
                     add(t("Disconnect companion","Begleitverbindung trennen"),t("Stop reconnecting; keep this watch’s feature preferences for next time","Keine neue Verbindung; Funktionseinstellungen dieser Uhr bleiben gespeichert"),"ble_companion_stop",true)
                 }
                 var xp=(b.explore_progress||{}).explore_counts||{}
@@ -1761,7 +1789,13 @@ MainView {
                 if(bl.catalog_read || (!present(bl.catalog_read) && present(bl.total))) add(t("Available FIT files","Verfügbare FIT-Dateien"),String(bl.total)+" "+(bl.recovery_scan?t("selected references","ausgewählte Referenzen"):t("supported","unterstützt"))+(present(bl.activity_files)?" · "+bl.activity_files+" "+(bl.dual_catalog?t("activity catalog candidates","mögliche Aktivitäten in Katalogen"):t("activities","Aktivitäten")):"")+(present(bl.wellness_files)?" · "+bl.wellness_files+" "+t("daily health files","tägliche Gesundheitsdateien"):"")+(present(bl.snapshot_files)?" · "+bl.snapshot_files+" "+t("separate Health Snapshot files","separate Health-Snapshot-Dateien"):""))
                 if(group==="watch" && !(bl.catalog_attempts||[]).length && present(bl.directory_filter_status)) add(t("Full catalog request","Vollständigen Katalog anfordern"),bl.directory_filter_status===0?t("Accepted","Akzeptiert"):bl.directory_filter_status===-1?t("No response; using available catalog","Keine Antwort; verfügbarer Katalog wird verwendet"):t("Not accepted; using available catalog","Nicht akzeptiert; verfügbarer Katalog wird verwendet"))
                 if(group==="watch" && bl.catalog_read) {
-                    var names={4:t("Activities / possible snapshots","Aktivitäten / mögliche Snapshots"),20:t("Activity summaries","Aktivitätszusammenfassungen"),33:t("Multisport","Multisport"),14:t("Blood pressure","Blutdruck"),15:t("Monitoring","Monitoring"),28:t("Monitoring (A)","Monitoring (A)"),32:t("Monitoring (B)","Monitoring (B)"),44:t("Health metrics","Gesundheitsmetriken"),49:t("Sleep","Schlaf"),68:"HRV",70:"Health Snapshot"}
+                    if(present(bl.solar_available) && bl.solar_available>0) {
+                        var solarImported=bl.solar_available-(bl.solar_remaining||0)
+                        var solarSyncText=solarImported+"/"+bl.solar_available+" "+t("listed references verified","gelistete Referenzen geprüft")+" · "+(bl.solar_added||0)+" "+t("new files","neue Dateien")+" · "+(bl.solar_known||0)+" "+t("known files","bekannte Dateien")
+                        solarSyncText+="\n"+(bl.solar_complete?t("All listed solar references verified","Alle gelisteten Solarreferenzen geprüft"):(bl.solar_remaining||0)+" "+t("references still unresolved. Sync again to retry.","Referenzen noch offen. Erneut synchronisieren."))
+                        add(t("Solar history sync","Solarverlauf synchronisieren"),solarSyncText)
+                    }
+                    var names={4:t("Activities / possible snapshots","Aktivitäten / mögliche Snapshots"),20:t("Activity summaries","Aktivitätszusammenfassungen"),33:t("Multisport","Multisport"),14:t("Blood pressure","Blutdruck"),15:t("Monitoring","Monitoring"),28:t("Monitoring (A)","Monitoring (A)"),32:t("Monitoring (B)","Monitoring (B)"),44:t("Health metrics","Gesundheitsmetriken"),49:t("Sleep","Schlaf"),58:t("Solar / device logs","Solar- / Gerätelogs"),68:"HRV",70:"Health Snapshot"}
                     var types=bl.catalog_types||[], lines=[]
                     for(var k=0;k<types.length;k++) {
                         var c=types[k]
@@ -1981,7 +2015,7 @@ MainView {
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
             diagnosticControls()
-            add("openExpress   /   0.50.1",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            add("openExpress   /   0.52.1",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
@@ -2105,7 +2139,7 @@ MainView {
             Item {
                 width: parent.width; height: 74*u
                 Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):page===10?t("FIT archive","FIT-Archiv"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.50.1"; color:accent; font.pixelSize:13*u }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.52.1"; color:accent; font.pixelSize:13*u }
             }
             ListView {
                 id: feed

@@ -123,7 +123,7 @@ def ingest(groups,fetch,identity='',force=False,model=''):
     added=failed=skipped=0
     kinds=('activity','snapshot','wellness','bpm','metrics','auxiliary')
     def count_row():
-        return dict(total=0,failed=0,ignored=0,unrecognized=0,**{k+'_'+state:0 for k in kinds for state in ('added','known')})
+        return dict(total=0,failed=0,ignored=0,unrecognized=0,solar_added=0,solar_known=0,**{k+'_'+state:0 for k in kinds for state in ('added','known')})
     catalog={}
     counts=count_row()
     findings=Findings()
@@ -134,6 +134,8 @@ def ingest(groups,fetch,identity='',force=False,model=''):
         unique.add(digest(data),kind,not known)
         for target in (counts,row):
             target[kind+('_known' if known else '_added')]+=1
+        if kind=='wellness' and fit_metadata(data)['fit_type']==58:
+            for target in (counts,row):target['solar_known' if known else 'solar_added']+=1
         if kind in ('metrics','auxiliary'):
             findings.archive(data,dict(file=e.name,folder=e.store,kind=kind,known=known,**fit_metadata(data)))
         if kind in ('activity','snapshot') and len(candidates)<24:
@@ -212,6 +214,7 @@ def ingest(groups,fetch,identity='',force=False,model=''):
                     activities_added=counts['activity_added'],activities_known=counts['activity_known'],
                     snapshots_added=counts['snapshot_added'],snapshots_known=counts['snapshot_known'],
                     wellness_added=counts['wellness_added'],wellness_known=counts['wellness_known'],
+                    solar_added=counts['solar_added'],solar_known=counts['solar_known'],
                     bpm_added=counts['bpm_added'],bpm_known=counts['bpm_known'],
                     metrics_added=counts['metrics_added'],metrics_known=counts['metrics_known'],
                     auxiliary_added=counts['auxiliary_added'],auxiliary_known=counts['auxiliary_known'],

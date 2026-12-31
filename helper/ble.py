@@ -27,7 +27,7 @@ from xmldevice import capability_summary
 
 INBOX=DATA/'inbox'
 BUSY=set(gpx.BLE_BUSY)
-HELPER_BUILD="0.50.1"
+HELPER_BUILD="0.52.1"
 AUTO_PERIOD=15*60
 RECENT_WELLNESS=3*24*60*60
 
@@ -85,6 +85,7 @@ def transfer_source(entry,subtype,session_scope=None):
 
 def compatible_kind(subtype,kind):
     if subtype==44:return kind in ('wellness','metrics')
+    if subtype==58:return kind=='wellness' # actual file type also checked below
     if subtype in WATCH_AUX_TYPES or subtype in WATCH_INSPECT_TYPES:return kind=='auxiliary'
     if subtype in WATCH_WELLNESS_TYPES:return kind=='wellness'
     if subtype==70:return kind=='snapshot'
@@ -116,7 +117,7 @@ def persist(raw,key,entry,force=False,subtype=4,session_scope=None):
     with database() as db:
         source=transfer_source(entry,subtype,session_scope)
         previous=db.execute('SELECT signature,digest FROM transfers WHERE device=? AND source=?',(key,source)).fetchone()
-        if subtype in WATCH_WELLNESS_TYPES and kind=='wellness' and stamp and previous and previous[0].rsplit(':',1)[-1]==str(stamp) and previous[1]!=checksum:
+        if subtype in WATCH_WELLNESS_TYPES|{58} and kind=='wellness' and stamp and previous and previous[0].rsplit(':',1)[-1]==str(stamp) and previous[1]!=checksum:
             # True revisions of the same logical file take precedence on
             # overlapping samples, even if FIT creation time did not change.
             db.execute('INSERT OR REPLACE INTO wellness_updates VALUES(?,?)',(checksum,time.time_ns()))
@@ -131,7 +132,7 @@ def existing(key,entry,subtype=4,session_scope=None,with_digest=False):
         return False
     # Sleep/monitoring/HRV files can be rewritten in place with identical
     # index, timestamp and byte length after the overnight calculation.
-    if subtype in WATCH_WELLNESS_TYPES and stamp+GARMIN_EPOCH>=time.time()-RECENT_WELLNESS:
+    if subtype in WATCH_WELLNESS_TYPES|{58} and stamp+GARMIN_EPOCH>=time.time()-RECENT_WELLNESS:
         return False
     with database() as db:
         hit=db.execute('SELECT digest FROM transfers WHERE device=? AND source=? AND signature=?',
@@ -150,7 +151,11 @@ def existing(key,entry,subtype=4,session_scope=None,with_digest=False):
             path=folder/(hit[0]+'.fit')
             raw=read(path)
             if digest(raw)!=hit[0]: continue
-            kind=validate(raw)
+            # A directory subtype is not enough to prove the FIT file is
+            # a solar log. Reject misleading old checkpoints.
+            report=fit.inspect(raw)
+            kind=validate(raw,report)
+            if subtype==58 and report.file_type!=58:continue
             return ((kind,hit[0]) if with_digest else kind) if compatible_kind(subtype,kind) else False
         except (OSError,ValueError):
             continue
@@ -158,7 +163,7 @@ def existing(key,entry,subtype=4,session_scope=None,with_digest=False):
 
 def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,legacy_history=False,activity_test=False,activity_link=False):
     focused=legacy_history or activity_test or activity_link
-    counters=dict(added=0,skipped=0,failed=0,total=0,count=0,activity_files=0,wellness_files=0,snapshot_files=0,catalog_types=[],catalog_read=False,catalog_attempts=[],helper_build=HELPER_BUILD,activities_added=0,activities_known=0,snapshots_added=0,snapshots_known=0,wellness_added=0,wellness_known=0,bpm_added=0,bpm_known=0,metrics_added=0,metrics_known=0,auxiliary_added=0,auxiliary_known=0,ignored=0,unrecognized=0,connection_attempts=[],link_retries=0)
+    counters=dict(added=0,skipped=0,failed=0,total=0,count=0,activity_files=0,wellness_files=0,snapshot_files=0,catalog_types=[],catalog_read=False,catalog_attempts=[],helper_build=HELPER_BUILD,activities_added=0,activities_known=0,snapshots_added=0,snapshots_known=0,wellness_added=0,wellness_known=0,solar_added=0,solar_known=0,solar_available=0,solar_selected=0,solar_remaining=0,solar_complete=False,bpm_added=0,bpm_known=0,metrics_added=0,metrics_known=0,auxiliary_added=0,auxiliary_known=0,ignored=0,unrecognized=0,connection_attempts=[],link_retries=0)
     findings=Findings()
     unique=UniquePayloads()
     diagnostics={}
@@ -184,6 +189,14 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
     started=time.time()
     session_name='active'
     inspection_bytes=0
+    # Solar logs are confirmed on this model. Their finite catalog + existing
+    # per-file integrity, size and free-space checks replace the small
+    # exploratory 32-reference budget. Other optional types keep that budget.
+    solar_enabled=dual_catalog and not focused
+    other_inspected=0
+    solar_listed=set()
+    solar_selected=set()
+    solar_verified=set()
     class InspectionInterrupted(Exception):pass
     # Active and ordinary sessions can reuse the same directory index and
     # file metadata for different activity payloads. Scope only activity
@@ -212,9 +225,15 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
     seen=set()
     seen_fit=set()
     last_directory_error=None
+    def solar_progress():
+        counters.update(solar_available=len(solar_listed),solar_selected=len(solar_selected),
+                        solar_remaining=len(solar_listed-solar_verified),
+                        solar_complete=bool(solar_listed and solar_listed<=solar_verified))
+    def solar_token(entry,active):
+        return (scope(58,active),58,*entry)
     def aggregate_catalog(raw,attempt,active):
-        nonlocal inspection_bytes,legacy_bytes
-        entries,by_type=watch_catalog(raw,inspect_extra and attempt['filter']==0)
+        nonlocal inspection_bytes,legacy_bytes,other_inspected
+        entries,by_type=watch_catalog(raw,inspect_extra and attempt['filter']==0,solar=solar_enabled)
         if attempt.get('filter')!='announced':counters['catalog_read']=True
         types=Counter()
         reserved=0
@@ -228,6 +247,7 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
             types[(datatype,subtype)]+=1
             if datatype==128:
                 token=(scope(subtype,active),subtype,index,number,size,stamp)
+                if solar_enabled and subtype==58:solar_listed.add(token)
                 if token not in seen_fit:
                     seen_fit.add(token)
                     row=stats.setdefault(subtype,dict(subtype=subtype,available=0,selected=0,added=0,known=0,failed=0))
@@ -250,13 +270,16 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
             if token in seen:continue
             seen.add(token)
             if subtype in WATCH_INSPECT_TYPES:
-                # Read only a bounded set during an explicit verify. These
-                # categories may be backup or proprietary monitoring files.
-                if counters['inspected_extra']>=32 or inspection_bytes+entry[2]>32*1024**2:
-                    counters['inspection_limited']+=1
-                    continue
+                # Retain the old budget for unproven optional types.
+                # All exposed solar references are selected separately.
+                if not (solar_enabled and subtype==58):
+                    if other_inspected>=32 or inspection_bytes+entry[2]>32*1024**2:
+                        counters['inspection_limited']+=1
+                        continue
+                    other_inspected+=1
+                    inspection_bytes+=entry[2]
                 counters['inspected_extra']+=1
-                inspection_bytes+=entry[2]
+            if solar_enabled and subtype==58:solar_selected.add(solar_token(entry,active))
             stats[subtype]['selected']+=1
             selected.append((subtype,flags,entry))
             if focused:legacy_bytes+=entry[2]
@@ -265,6 +288,7 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
         counters['activity_files']=sum(stats.get(t,{}).get('available',0) for t in WATCH_ACTIVITY_TYPES)
         counters['wellness_files']=sum(stats.get(k,{}).get('available',0) for k in WATCH_WELLNESS_TYPES)
         counters['snapshot_files']=stats.get(70,{}).get('available',0)
+        solar_progress()
         return selected
 
     def has_health():
@@ -448,6 +472,9 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
                     counters['snapshots_known']+=1
                 elif known=='wellness':
                     counters['wellness_known']+=1
+                    if subtype==58:
+                        counters['solar_known']+=1
+                        if solar_enabled:solar_verified.add(solar_token(entry,active))
                 elif known=='bpm':
                     counters['bpm_known']+=1
                 elif known=='activity':
@@ -462,7 +489,7 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
                     # DOWNLOAD response. Validate the announced length,
                     # rolling CRC and complete FIT instead of aborting on
                     # stale catalog size. Other file classes remain strict.
-                    raw=session.download(index,LIMIT,expected=None if subtype in WATCH_WELLNESS_TYPES else size)
+                    raw=session.download(index,LIMIT,expected=None if subtype in WATCH_WELLNESS_TYPES|{58} else size)
                 except FileRejected as exc:
                     # An explicit rejected request ends that file, not the
                     # session. Other entries can still be downloaded.
@@ -496,6 +523,9 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
                         counters['snapshots_added' if added else 'snapshots_known']+=1
                     elif kind=='wellness':
                         counters['wellness_added' if added else 'wellness_known']+=1
+                        if subtype==58 and fit.inspect(raw).file_type==58:
+                            counters['solar_added' if added else 'solar_known']+=1
+                            if solar_enabled:solar_verified.add(solar_token(entry,active))
                     elif kind=='bpm':
                         counters['bpm_added' if added else 'bpm_known']+=1
                     elif kind=='activity':
@@ -505,6 +535,7 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
                             times=[v+fit.FIT_EPOCH_OFFSET for v in times if type(v) is int and 0x10000000<=v<0xffffffff]
                             activity_dates[digest(raw)]=min(times) if times else None
             counters['count']+=1
+            solar_progress()
             report('importing')
     error=None
     try:
@@ -586,6 +617,7 @@ def run_sync(bluez,key,device,force,recovery=False,standard=False,manual=False,l
         counters.update(recent_activities=sum(v is not None and started-86400<=v<=started+300 for v in activity_dates.values()),
                         older_activities=sum(v is not None and v<started-86400 for v in activity_dates.values()),
                         activity_time_unknown=sum(v is None or v>started+300 for v in activity_dates.values()))
+    solar_progress()
     payload=findings.payload()
     result=dict(counters,**diagnostics,group=group,model=model,recovery=recovery,finished=int(time.time()),error=error)
     result.update(payload)

@@ -12,6 +12,7 @@ import time
 from collections import Counter, deque
 from dataclasses import dataclass
 from gfdi import RESPONSE, crc16
+from notifications import attributes as notice_attributes, app_attributes as notice_app_attributes
 
 UPDATE, CONTROL, DATA, SUBSCRIPTION = 5033, 5034, 5035, 5036
 ACCEPT, REJECT = 96, 97
@@ -419,7 +420,7 @@ class CallMonitor:
             self.observe(True)
             if current!=self.target:
                 self.target=current
-                self.token=secrets.randbelow(0xffffffff)+1 if current is not None else None
+                self.token=secrets.randbelow(0x7fffffff)+1 if current is not None else None
                 self.detected_at=now if current is not None else None
                 self.used=False
                 if current is not None:
@@ -528,7 +529,7 @@ def call_attributes(payload):
 
 class CallNotifications:
     """One bounded notification exchange on the existing GFDI session."""
-    def __init__(self, session, monitor, enabled, clock=time.monotonic):
+    def __init__(self, session, monitor, enabled, clock=time.monotonic, notifications=None):
         self.session=session
         self.monitor=monitor
         self.enabled=enabled
@@ -550,6 +551,10 @@ class CallNotifications:
         self.ring_data_ack=False
         self.counts=Counter()
         self.generation=0
+        self.notifications=notifications
+        self.upload_notice=False
+        self.notice_failed=False
+        self.deferred_call=None
 
     def record(self,stage,started):
         if started is not None:record_latency(self.latency,stage,self.clock()-started)
@@ -565,9 +570,33 @@ class CallNotifications:
         if len(self.update_pending)>=8:
             self.update_pending.clear()
             self.update_unreliable=True
-        if not self.update_unreliable:self.update_pending.append((remove,started))
+        if not self.update_unreliable:self.update_pending.append((remove,started,False))
         self.session.send(UPDATE,update_packet(token,remove))
         if not remove:self.record('update_write',started)
+
+    def send_notice(self,body):
+        # Shared UPDATE ACKs contain no IDs. Do not send another ordinary
+        # update until previous ACKs settle; incoming call updates never wait.
+        if self.update_pending:self.update_ambiguous=True
+        if not self.update_unreliable:self.update_pending.append((body[0]==2,self.clock(),True))
+        self.session.send(UPDATE,body)
+
+    def refresh_notices(self):
+        n=self.notifications
+        if n is None or self.notice_failed or not self.subscribed or not n.enabled():return
+        if self.announced is not None or self.upload or self.update_pending or self.update_unreliable:
+            return
+        if self.enabled() and self.monitor.lifecycle().get('busy') is True:
+            return
+        body=n.next_update()
+        if body is not None and n.enabled():self.send_notice(body)
+
+    def cleanup_notices(self):
+        # Best effort during deliberate teardown only. Never invoke a phone action.
+        if self.notifications is not None and self.notifications.subscribed:
+            for body in self.notifications.cleanup():
+                try:self.session.send(UPDATE,body)
+                except Exception:break
 
     def refresh(self):
         now=self.clock()
@@ -575,14 +604,27 @@ class CallNotifications:
             self.upload=False
             self.upload_ring=None
             self.data_unreliable=True
-            self.counts['call_data_ack_error']+=1
+            if self.upload_notice and self.notifications is not None:
+                self.notifications.counts['notification_data_timeouts']+=1
+                self.notice_failed=True
+                self.upload_notice=False
+            else:self.counts['call_data_ack_error']+=1
         if self.update_pending and now-self.update_pending[0][1]>=12:
+            if self.notifications is not None:
+                self.notice_failed=True
+            if self.notifications is not None and any(x[2] for x in self.update_pending):
+                self.notifications.counts['notification_update_ambiguous']+=1
+                self.notice_failed=True
             self.update_pending.clear()
             # No ID in UPDATE ACK; a very late ACK cannot be correlated.
             self.update_unreliable=True
             self.counts['call_update_ack_ambiguous']+=1
         current=self.monitor.snapshot() if self.subscribed else None
         if current is not None and not self.enabled():current=None
+        if self.deferred_call is not None and not self.upload:
+            payload,compact=self.deferred_call
+            self.deferred_call=None
+            self.handle(CONTROL,payload,compact)
         if self.announced==current:return
         if self.announced is not None:
             self.send_update(self.announced,True)
@@ -606,6 +648,12 @@ class CallNotifications:
             if len(payload)>=3 and int.from_bytes(payload[:2],'little')==DATA and self.upload:
                 self.upload=False
                 ok=payload[2:4]==b'\0\0'
+                if self.upload_notice and self.notifications is not None:
+                    self.upload_notice=False
+                    self.notifications.counts['notification_data_acks' if ok else 'notification_data_errors']+=1
+                    if ok:self.session.ack(DATA,compact,b'\0')
+                    else:self.notice_failed=True
+                    return True
                 self.counts['call_data_ack_ok' if ok else 'call_data_ack_error']+=1
                 if ok:
                     if not self.data_unreliable:
@@ -621,12 +669,17 @@ class CallNotifications:
                 self.counts['call_data_ack_ambiguous']+=1
                 return True
             if len(payload)>=3 and int.from_bytes(payload[:2],'little')==UPDATE:
-                self.counts['call_update_ack_ok' if payload[2]==0 else 'call_update_ack_error']+=1
+                notice_ack=bool(self.update_pending and self.update_pending[0][2] and self.notifications is not None)
+                if notice_ack:
+                    self.notifications.counts['notification_update_ambiguous' if self.update_ambiguous else ('notification_update_acks' if payload[2]==0 else 'notification_update_errors')]+=1
+                    if payload[2]!=0 or self.update_ambiguous:self.notice_failed=True
+                else:self.counts['call_update_ack_ok' if payload[2]==0 else 'call_update_ack_error']+=1
                 if self.update_pending:
-                    remove,started=self.update_pending.popleft()
-                    if not self.update_ambiguous and not remove and payload[2]==0:
-                        self.record('update_to_ack',started)
-                    elif self.update_ambiguous:self.counts['call_update_ack_ambiguous']+=1
+                    remove,started,ordinary=self.update_pending.popleft()
+                    if not ordinary:
+                        if not self.update_ambiguous and not remove and payload[2]==0:
+                            self.record('update_to_ack',started)
+                        elif self.update_ambiguous:self.counts['call_update_ack_ambiguous']+=1
                     if not self.update_pending:self.update_ambiguous=False
                 else:self.counts['call_update_ack_ambiguous']+=1
                 return True
@@ -634,9 +687,10 @@ class CallNotifications:
         if kind==SUBSCRIPTION:
             if len(payload) not in (1,2) or payload[0] not in (0,1):
                 self.session.ack(kind,compact,status=5);return True
-            permitted=self.enabled()
+            permitted=self.enabled() or (self.notifications is not None and self.notifications.enabled())
             self.subscribed=bool(payload[0] and permitted)
             self.peer=True
+            if self.notifications is not None:self.notifications.subscribe(self.subscribed and self.notifications.enabled())
             self.generation+=1
             self.counts['call_subscription_requests']+=1
             self.session.ack(kind,compact,bytes((0 if permitted else 1,payload[0],0)))
@@ -644,8 +698,37 @@ class CallNotifications:
                 if self.upload:self.data_unreliable=True
                 self.upload=False
                 self.upload_ring=None
+                self.upload_notice=False
+                self.deferred_call=None
             return True
         if kind!=CONTROL:return False
+        if self.notifications is not None and self.subscribed and payload:
+            n=self.notifications
+            app=notice_app_attributes(payload) if payload[0]==1 else None
+            is_notice=payload[0]!=1 and len(payload)>=5 and int.from_bytes(payload[1:5],'little')>=0x80000000
+            if app is not None or is_notice:
+                # A watch action on an ordinary message is always refused.
+                if payload[0] not in (0,1):
+                    n.counts['notification_actions_refused']+=1
+                    self.ack_control(compact,False);return True
+                n.counts['notification_attribute_requests']+=1
+                if not n.enabled() or not n.subscribed or self.notice_failed or self.upload or (self.enabled() and (self.announced is not None or self.monitor.lifecycle().get('busy') is True)):
+                    n.counts['notification_attribute_errors']+=1
+                    self.ack_control(compact,False);return True
+                try:
+                    row=n.lookup(int.from_bytes(payload[1:5],'little')) if is_notice else None
+                    if app is None and row is None:raise ValueError('stale-notice')
+                    body=app if app is not None else notice_attributes(payload,row)
+                except ValueError:
+                    n.counts['notification_attribute_errors']+=1
+                    self.ack_control(compact,False);return True
+                if not n.enabled():
+                    self.ack_control(compact,False);return True
+                self.ack_control(compact,True)
+                self.session.send(DATA,struct.pack('<HHH',len(body),crc16(body),0)+body)
+                self.upload=True;self.upload_notice=True;self.upload_at=self.clock();self.upload_ring=None
+                n.counts['notification_attribute_responses']+=1
+                return True
         if not self.enabled() or not self.subscribed or not payload:
             self.ack_control(compact,False);return True
         command=payload[0]
@@ -688,6 +771,12 @@ class CallNotifications:
             except ValueError:
                 self.counts['call_attribute_errors']+=1
                 self.ack_control(compact,False);return True
+        if self.upload_notice and self.upload and self.deferred_call is None:
+            # One pending call attribute request can wait for the bounded
+            # ordinary DATA ACK. Incoming UPDATE and accept/reject stay immediate.
+            self.deferred_call=(payload,compact)
+            if self.notifications is not None:self.notifications.counts['notification_deferred_calls']+=1
+            return True
         if len(body)>300 or self.upload:
             self.counts['call_attribute_errors']+=1
             self.ack_control(compact,False);return True
@@ -704,6 +793,8 @@ class CallNotifications:
         self.subscribed=False
         self.generation+=1
         self.monitor.close()
+        if self.notifications is not None:self.notifications.close()
+        self.deferred_call=None
         self.announced=None
 
     def status(self):
@@ -712,6 +803,7 @@ class CallNotifications:
         result.update(self.counts)
         combined=merge_latency(monitor_latency,self.latency)
         if combined:result['call_latency']=combined
-        result.update(call_peer=self.peer,call_subscribed=self.subscribed,
+        if self.notifications is not None:result.update(self.notifications.status(),notification_transport_failed=self.notice_failed)
+        result.update(call_peer=self.peer,call_subscribed=self.subscribed and self.enabled(),
                       call_ringing=self.announced is not None)
         return result

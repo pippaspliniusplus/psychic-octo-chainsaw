@@ -4,6 +4,7 @@ import time
 from collections import Counter,deque
 from companion import CompanionSession,Mpris
 from calls import CallMonitor,SmsMonitor,merge_latency
+from notifications import NotificationMonitor,SmsFallback,GAUGES
 from weather import WeatherMonitor,PEER_CAPABILITIES
 from gfdi import ProtocolError,SYSTEM_EVENT
 
@@ -13,7 +14,7 @@ RESUME_LAST_FIELDS=('music_resume_last_result','music_resume_delay_ms','music_re
                     'music_resume_position_reads','music_resume_position_advances','music_resume_delayed_state','music_resume_delayed_sms_ms')
 def cumulative_fields(status):
     return {k:v for k,v in status.items() if type(v) is int and k!='first_metadata_ms'
-            and k not in RESUME_LAST_FIELDS and not k.endswith('_utc_ms')}
+            and k not in RESUME_LAST_FIELDS and k not in GAUGES and not k.endswith('_utc_ms')}
 
 class CompanionRuntime:
     def __init__(self,report,selected,client,clock=time.monotonic):
@@ -33,6 +34,10 @@ class CompanionRuntime:
         self.sms_arrival_events=deque(maxlen=32)
         self.lifecycle_events=deque(maxlen=32)
         self.calls_enabled=False
+        self.findphone_enabled=False
+        self.notifications_enabled=False
+        self.sms_fallback_enabled=False
+        self.notification_monitor=None
         self.call_monitor=None
         self.weather_enabled=False
         self.weather_monitor=None
@@ -72,7 +77,7 @@ class CompanionRuntime:
 
     def publish(self,state,error=None,**extra):
         data=dict(state=state,connections=self.connections,connection_attempts=self.attempts,
-                  disconnects=self.disconnects,consecutive_failures=self.failures,music_enabled=self.music,calls_enabled=self.calls_enabled,weather_enabled=self.weather_enabled,**extra)
+                  disconnects=self.disconnects,consecutive_failures=self.failures,music_enabled=self.music,calls_enabled=self.calls_enabled,weather_enabled=self.weather_enabled,notifications_enabled=self.notifications_enabled,findphone_enabled=self.findphone_enabled,sms_fallback_enabled=self.sms_fallback_enabled,**extra)
         if error:self.last_error=error;data['error']=error
         if self.last_error:data['last_error']=self.last_error
         data['music_resume_enabled']=self.resume_pref
@@ -112,6 +117,11 @@ class CompanionRuntime:
         data['player_available']=bool(self.session and self.last_session.get('player_available'))
         for key in ('duration_available','position_available','position_advancing','position_nanoseconds','position_unit_pending','call_backend_available','call_peer','call_subscribed','call_ringing','call_signal_listening','weather_peer','weather_source_available','weather_peer_capabilities_known')+tuple(PEER_CAPABILITIES):
             data[key]=bool(self.session and self.last_session.get(key))
+        for key in ('notification_source_state','notification_source','notification_subscribed','notification_transport_failed','notification_sms_listener_state')+GAUGES:
+            if self.session and key in self.last_session:data[key]=self.last_session[key]
+        for key in ('findphone_peer','findphone_audio_available'):
+            data[key]=bool(self.session and self.last_session.get(key))
+        if self.session and 'findphone_state' in self.last_session:data['findphone_state']=self.last_session['findphone_state']
         if self.session and self.last_session.get('call_backend_issue'):data['call_backend_issue']=self.last_session['call_backend_issue']
         for key in ('weather_source_issue','weather_transfer_state','weather_auth_state','weather_activation_state','weather_activation_reply','weather_activation_reply_shape','weather_sync_ready_state'):
             if self.session and self.last_session.get(key):data[key]=self.last_session[key]
@@ -127,11 +137,13 @@ class CompanionRuntime:
         # Release only this client's subscription and link lease.
         ctx=self.ctx
         self.ctx=None
+        if self.session and getattr(self.session,'findphone',None) is not None:self.session.findphone.close()
         if self.session and self.session.calls is not None:
             # Revoke any in-flight call authority before releasing the link.
             self.session.calls.subscribed=False
             self.session.calls.generation+=1
             self.session.calls.monitor.close()
+            if state!='disconnected' and getattr(self.session.calls,'notifications',None) is not None:self.session.calls.cleanup_notices()
             try:self.session.calls.refresh()
             except Exception:pass
         if ctx is not None:
@@ -155,6 +167,8 @@ class CompanionRuntime:
         elif self.media is not None:self.media.close()
         if self.call_monitor is not None:self.call_monitor.close()
         self.call_monitor=None
+        if self.notification_monitor is not None:self.notification_monitor.close()
+        self.notification_monitor=None
         if self.weather_monitor is not None:self.weather_monitor.close()
         self.weather_monitor=None
         if self.connected_at is not None:
@@ -179,6 +193,17 @@ class CompanionRuntime:
     def calls_allowed(self):
         config=self.selected()
         return bool(self.ctx is not None and config.get('device')==self.key and config.get('calls') is True)
+
+    def findphone_allowed(self):
+        config=self.selected()
+        return bool(self.ctx is not None and config.get('device')==self.key and config.get('findphone') is True)
+
+    def notifications_allowed(self):
+        config=self.selected()
+        return bool(self.ctx is not None and config.get('device')==self.key and config.get('notifications') is True)
+
+    def sms_fallback_allowed(self):
+        return self.notifications_allowed() and self.selected().get('sms_fallback') is True
 
     def resume_allowed(self):
         if not self.resume_pref:return False
@@ -214,15 +239,20 @@ class CompanionRuntime:
         music=config.get('music') is True
         calls=config.get('calls') is True
         weather=config.get('weather') is True
+        notifications=config.get('notifications') is True
+        findphone=config.get('findphone') is True
+        sms_fallback=notifications and config.get('sms_fallback') is True
         self.resume_pref=music and calls and config.get('music_resume') is True
         self.sms_resume_pref=music and calls and config.get('music_resume_sms') is True
         request_only=config.get('weather_request_only') is not False
         forecast_dates=config.get('weather_fit_forecast_dates') is not False
         proactive_location=weather and config.get('weather_proactive_location') is True
-        if (key!=self.key or music!=self.music or calls!=self.calls_enabled or weather!=self.weather_enabled or
+        if (key!=self.key or music!=self.music or calls!=self.calls_enabled or weather!=self.weather_enabled or notifications!=self.notifications_enabled or findphone!=self.findphone_enabled or sms_fallback!=self.sms_fallback_enabled or
             (request_only,forecast_dates,proactive_location)!=(self.weather_request_only,self.weather_fit_forecast_dates,self.weather_proactive_location)):
             if self.ctx is not None:self.close('paused')
-            self.key,self.music,self.calls_enabled,self.weather_enabled=key,music,calls,weather
+            self.key,self.music,self.calls_enabled,self.weather_enabled,self.notifications_enabled=key,music,calls,weather,notifications
+            self.findphone_enabled=findphone
+            self.sms_fallback_enabled=sms_fallback
             self.weather_request_only,self.weather_fit_forecast_dates,self.weather_proactive_location=request_only,forecast_dates,proactive_location
             self.last_session={}
             self.retry_at=0;self.failures=0
@@ -251,7 +281,7 @@ class CompanionRuntime:
             elif int(time.time()*1000)-self.test_token>=90000:self.finish_test('failed','queue-timeout')
         if not key:
             if self.ctx is not None:self.close('disabled')
-            elif self.last_status is None or self.last_status.get('state')!='disabled' or self.last_status.get('music_enabled')!=self.music or self.last_status.get('calls_enabled')!=self.calls_enabled or self.last_status.get('weather_enabled')!=self.weather_enabled:self.publish('disabled')
+            elif self.last_status is None or self.last_status.get('state')!='disabled' or self.last_status.get('music_enabled')!=self.music or self.last_status.get('calls_enabled')!=self.calls_enabled or self.last_status.get('weather_enabled')!=self.weather_enabled or self.last_status.get('notifications_enabled')!=self.notifications_enabled or self.last_status.get('findphone_enabled')!=self.findphone_enabled or self.last_status.get('sms_fallback_enabled')!=self.sms_fallback_enabled:self.publish('disabled')
             return
         device=found.get(key)
         if device is None:
@@ -283,9 +313,15 @@ class CompanionRuntime:
                 transport.register(cid)
                 if calls:self.call_monitor=CallMonitor(signal_bus=getattr(bluez,'bus',None))
                 options={}
+                if findphone:options.update(findphone_enabled=self.findphone_allowed)
+                if notifications:
+                    # Notification-only mode does not read or control phone calls.
+                    if self.call_monitor is None:self.call_monitor=CallMonitor(autostart=False)
+                    self.notification_monitor=NotificationMonitor(sms_fallback=SmsFallback(getattr(bluez,'bus',None),self.sms_fallback_allowed) if sms_fallback else None)
+                    options.update(notification_monitor=self.notification_monitor,notifications_enabled=self.notifications_allowed)
                 if weather:
                     self.weather_monitor=WeatherMonitor()
-                    options=dict(weather_monitor=self.weather_monitor,weather_enabled=self.weather_allowed,
+                    options.update(weather_monitor=self.weather_monitor,weather_enabled=self.weather_allowed,
                                  weather_request_only=self.weather_request_only,weather_fit_forecast_dates=self.weather_fit_forecast_dates,
                                  weather_proactive_location=self.location_allowed)
                 self.session=CompanionSession(transport,cid,media=media,enabled=self.allowed,
@@ -298,7 +334,7 @@ class CompanionRuntime:
                     self.session.weather.event('location-push-enabled' if self.weather_proactive_location else 'location-push-disabled')
                     if self.test and self.test.get('result')=='running':self.session.weather.start_test(self.test)
                 self.session.initialize(query_types=False)
-                if calls:self.session.service_calls()
+                if calls or notifications:self.session.service_calls()
                 self.session.refresh_media()
                 # This setting belongs to the explicit weather opt-in only.
                 # Preserve call priority: a ringing call defers activation until
@@ -313,14 +349,14 @@ class CompanionRuntime:
                 self.session.send(SYSTEM_EVENT,b'\x08\x00')
                 self.session.wait_for(lambda:SYSTEM_EVENT in self.session.response_statuses,2)
                 # Revalidate selection after potentially lengthy connection.
-                if self.selected().get('device')!=key or (self.selected().get('music') is True)!=music or (self.selected().get('calls') is True)!=calls or (self.selected().get('weather') is True)!=weather or (weather and not self.weather_allowed()):
+                if self.selected().get('device')!=key or (self.selected().get('music') is True)!=music or (self.selected().get('calls') is True)!=calls or (self.selected().get('weather') is True)!=weather or (self.selected().get('notifications') is True)!=notifications or (self.selected().get('findphone') is True)!=findphone or (sms_fallback and not self.sms_fallback_allowed()) or (weather and not self.weather_allowed()):
                     self.close('paused');return
                 if self.session.weather is not None:self.session.weather.event('link-connected')
                 self.connections+=1
                 self.connected_at=self.clock()
                 self.connect_ms=int((self.connected_at-started)*1000)
                 self.publish('connected')
-            self.session.poll(.10 if calls else .25 if music or weather else .8)
+            self.session.poll(.10 if calls else .25 if music or weather or notifications or findphone else .8)
             if self.connected_at is not None and self.clock()-self.connected_at>=30:self.failures=0
             self.publish('connected')
         except Exception as exc:
