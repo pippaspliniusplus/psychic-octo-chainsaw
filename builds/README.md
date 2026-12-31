@@ -1,11 +1,25 @@
 # openExpress-UT development builds
 
-**Latest development build: 0.47.3 (music controls physically validated).** All archived versions are experimental and unsigned. Back up your private app data before upgrading. Historical packages are provided for reference, not as recommendations to downgrade.
+**Latest development build: 0.50.1 (call and mailbox SMS music recovery physically validated).** All archived versions are experimental and unsigned. Back up your private app data before upgrading. Historical packages are provided for reference, not as recommendations to downgrade.
 
-Download the complete ZIP, extract it, and follow the version-specific README. For recent versions use `bash install-phone.sh` on Ubuntu Touch; a standalone Click does not upgrade helper services. Version 0.39.0 has a reported startup crash; use 0.39.1 or later. Bluetooth historical sports activity import remains unresolved in 0.47.3; the ExploreSync fault-isolation path is experimental. The public 0.44.0–0.47.3 ZIPs have privacy-redacted documentation and example fixture names; their Click packages are unchanged.
+Download the complete ZIP, extract it, and follow the version-specific README. For recent versions use `bash install-phone.sh` on Ubuntu Touch; a standalone Click does not upgrade helper services. Version 0.39.0 has a reported startup crash; use 0.39.1 or later. Bluetooth historical sports activity import remains unresolved in 0.50.1; the ExploreSync fault-isolation path is experimental. The public 0.44.0–0.50.1 ZIPs have privacy-redacted documentation and example fixture names; their Click packages are unchanged.
 
 | Version | Complete source / installer ZIP | Click package | SHA-256 |
 |---|---|---|---|
+| 0.50.1 | [ZIP](0.50.1/openExpress-UT-0.50.1.zip) | [Click](0.50.1/openexpress.private_0.50.1_all.click) | [Checksums](0.50.1/SHA256SUMS) |
+| 0.50.0 | [ZIP](0.50.0/openExpress-UT-0.50.0.zip) | [Click](0.50.0/openexpress.private_0.50.0_all.click) | [Checksums](0.50.0/SHA256SUMS) |
+| 0.49.9 | [ZIP](0.49.9/openExpress-UT-0.49.9.zip) | [Click](0.49.9/openexpress.private_0.49.9_all.click) | [Checksums](0.49.9/SHA256SUMS) |
+| 0.49.8 | [ZIP](0.49.8/openExpress-UT-0.49.8.zip) | [Click](0.49.8/openexpress.private_0.49.8_all.click) | [Checksums](0.49.8/SHA256SUMS) |
+| 0.49.7 | [ZIP](0.49.7/openExpress-UT-0.49.7.zip) | [Click](0.49.7/openexpress.private_0.49.7_all.click) | [Checksums](0.49.7/SHA256SUMS) |
+| 0.49.6 | [ZIP](0.49.6/openExpress-UT-0.49.6.zip) | [Click](0.49.6/openexpress.private_0.49.6_all.click) | [Checksums](0.49.6/SHA256SUMS) |
+| 0.49.5 | [ZIP](0.49.5/openExpress-UT-0.49.5.zip) | [Click](0.49.5/openexpress.private_0.49.5_all.click) | [Checksums](0.49.5/SHA256SUMS) |
+| 0.49.4 | [ZIP](0.49.4/openExpress-UT-0.49.4.zip) | [Click](0.49.4/openexpress.private_0.49.4_all.click) | [Checksums](0.49.4/SHA256SUMS) |
+| 0.49.3 | [ZIP](0.49.3/openExpress-UT-0.49.3.zip) | [Click](0.49.3/openexpress.private_0.49.3_all.click) | [Checksums](0.49.3/SHA256SUMS) |
+| 0.49.2 | [ZIP](0.49.2/openExpress-UT-0.49.2.zip) | [Click](0.49.2/openexpress.private_0.49.2_all.click) | [Checksums](0.49.2/SHA256SUMS) |
+| 0.49.1 | [ZIP](0.49.1/openExpress-UT-0.49.1.zip) | [Click](0.49.1/openexpress.private_0.49.1_all.click) | [Checksums](0.49.1/SHA256SUMS) |
+| 0.49.0 | [ZIP](0.49.0/openExpress-UT-0.49.0.zip) | [Click](0.49.0/openexpress.private_0.49.0_all.click) | [Checksums](0.49.0/SHA256SUMS) |
+| 0.48.1 | [ZIP](0.48.1/openExpress-UT-0.48.1.zip) | [Click](0.48.1/openexpress.private_0.48.1_all.click) | [Checksums](0.48.1/SHA256SUMS) |
+| 0.48.0 | [ZIP](0.48.0/openExpress-UT-0.48.0.zip) | [Click](0.48.0/openexpress.private_0.48.0_all.click) | [Checksums](0.48.0/SHA256SUMS) |
 | 0.47.3 | [ZIP](0.47.3/openExpress-UT-0.47.3.zip) | [Click](0.47.3/openexpress.private_0.47.3_all.click) | [Checksums](0.47.3/SHA256SUMS) |
 | 0.47.2 | [ZIP](0.47.2/openExpress-UT-0.47.2.zip) | [Click](0.47.2/openexpress.private_0.47.2_all.click) | [Checksums](0.47.2/SHA256SUMS) |
 | 0.47.1 | [ZIP](0.47.1/openExpress-UT-0.47.1.zip) | [Click](0.47.1/openexpress.private_0.47.1_all.click) | [Checksums](0.47.1/SHA256SUMS) |

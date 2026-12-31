@@ -16,7 +16,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from oecommon import DATA,LIMIT,database,digest,get,put,read,validate,import_target,device_group,fit_sync_device,fit_metadata,import_folders
 from gfdi import HistorySession,HISTORY_TYPES,HISTORY_MAX_FILES,HISTORY_MAX_BYTES,HISTORY_MAX_ITEMS,Session,FileAccessProbe,ProtocolError,FileRejected,watch_catalog,WATCH_WELLNESS_TYPES,WATCH_ACTIVITY_TYPES,WATCH_INSPECT_TYPES,WATCH_AUX_TYPES,MAX_DIRECTORY,GARMIN_EPOCH
 from bluez import BlueZ,error_name,connect_error_reason
-from diagnostics import Findings,UniquePayloads,companion_report as clean_companion_report
+from diagnostics import Findings,UniquePayloads,companion_report as clean_companion_report,weather_test_report
 import gpx
 import gpx_ble
 import fit
@@ -27,7 +27,7 @@ from xmldevice import capability_summary
 
 INBOX=DATA/'inbox'
 BUSY=set(gpx.BLE_BUSY)
-HELPER_BUILD="0.47.3"
+HELPER_BUILD="0.50.1"
 AUTO_PERIOD=15*60
 RECENT_WELLNESS=3*24*60*60
 
@@ -42,9 +42,9 @@ def identity(device):
     adapter=device['path'].rsplit('/',1)[0]
     return digest(('ble:'+adapter+':'+device['address'].upper()).encode())
 
-def candidates(bluez):
+def candidates(bluez,objects=None):
     found={}
-    for d in bluez.candidates():
+    for d in (bluez.candidates() if objects is None else bluez.candidates(objects=objects)):
         key=identity(d)
         if key in found:
             raise ProtocolError('ambiguous')
@@ -969,6 +969,16 @@ def companion_report(status):
     # restarting the helper or disabling the companion; no media metadata.
     status=clean_companion_report(status)
     with database() as db:
+        db.execute('BEGIN IMMEDIATE')
+        test=status.get('weather_test',{})
+        last=weather_test_report(get(db,'ble_weather_test_last',{}))
+        # A late helper report cannot resurrect a cancelled/superseded test.
+        if test and test.get('requested_utc_ms')==last.get('requested_utc_ms') and last.get('result') in ('queued','running'):
+            put(db,'ble_weather_test_last',test)
+            if test.get('result') not in ('queued','running'):
+                cfg=get(db,'ble_companion',{})
+                if isinstance(cfg,dict) and cfg.get('weather_test')==test['requested_utc_ms']:
+                    cfg.pop('weather_test',None);put(db,'ble_companion',cfg)
         state=get(db,'ble_live',{})
         state.update(companion=status,heartbeat=time.time())
         put(db,'ble_live',state)
@@ -989,6 +999,12 @@ def watch():
             put(db,'ble_request',None)
             put(db,'export_request',None)
             put(db,'ble_live',dict(helper_build=HELPER_BUILD))
+            cfg=get(db,'ble_companion',{})
+            if isinstance(cfg,dict) and cfg.pop('weather_test',None) is not None:put(db,'ble_companion',cfg)
+            last=weather_test_report(get(db,'ble_weather_test_last',{}))
+            if last.get('result') in ('queued','running'):
+                last.update(result='cancelled',phase='finished',reason='helper-restarted',finished_utc_ms=int(time.time()*1000))
+                put(db,'ble_weather_test_last',last)
             gpx.ble_reset(db)
         while True:
             try:
@@ -999,7 +1015,9 @@ def watch():
                 # Avoid a costly ObjectManager round trip for every media
                 # frame. Re-enumerate at least once per second while connected.
                 if companion.ctx is None or time.monotonic()-last_scan>=1:
-                    found=candidates(bluez)
+                    if companion.session is not None and companion.session.calls is not None:
+                        found=candidates(bluez,bluez.objects(priority=companion.session.priority_dbus))
+                    else:found=candidates(bluez)
                     last_scan=time.monotonic()
                 with database() as db:
                     db.execute('BEGIN IMMEDIATE')
@@ -1008,7 +1026,15 @@ def watch():
                     companion_cfg=get(db,'ble_companion',{})
                     if not isinstance(companion_cfg,dict):companion_cfg={}
                     target=companion_cfg.get('device')
+                    test=weather_test_report(get(db,'ble_weather_test_last',{}))
+                    token=companion_cfg.get('weather_test')
+                    if type(token) is int and test.get('requested_utc_ms')==token and test.get('result')=='queued' and int(time.time()*1000)-token>=90000:
+                        test.update(result='failed',phase='finished',reason='queue-timeout',finished_utc_ms=int(time.time()*1000))
+                        put(db,'ble_weather_test_last',test)
+                        companion_cfg.pop('weather_test',None);put(db,'ble_companion',companion_cfg)
                     if target in found and (not fit_sync_device(found[target]) or device_view(target,found[target])['group']!='watch'):
+                        if test.get('result') in ('queued','running'):
+                            test.update(result='cancelled',phase='finished',reason='settings-changed',finished_utc_ms=int(time.time()*1000));put(db,'ble_weather_test_last',test)
                         companion_cfg={};put(db,'ble_companion',{})
                     state['companion_config']=companion_cfg
                     request=get(db,'ble_request')
@@ -1027,7 +1053,16 @@ def watch():
                         state['code']='ready' if found else 'no-watch'
                     job=gpx.ble_claim(db,found)
                     manual=bool(request and len(request)==3 and time.time()-120<request[2]<=time.time() and request[0] in found and fit_sync_device(found[request[0]]) and request[1] in ('sync','verify','recovery','standard','fileaccess-probe','history','legacy-history','activity-test','activity-link','explore-history','explore-recheck') and (request[1] not in ('fileaccess-probe','history','legacy-history','activity-test','activity-link','explore-history','explore-recheck') or device_group(found[request[0]].get('model_name') or found[request[0]].get('name'),found[request[0]].get('gps',False))=='watch'))
-                    due=auto in found and fit_sync_device(found[auto]) and time.monotonic()-last_attempt>=AUTO_PERIOD
+                    # An automatic history job must not interrupt an explicit
+                    # weather test or the short period for observing the glance.
+                    # Explicit sync actions still take priority.
+                    test_active=bool(companion_cfg.get('weather_test') and test.get('result') in ('queued','running'))
+                    test_grace=bool(target and test.get('finished_utc_ms') and 0<=int(time.time()*1000)-test['finished_utc_ms']<75000)
+                    # Avoid automatic sync tearing down the bridge mid-call
+                    # or while an opted-in resume is awaiting verification.
+                    call_busy=bool(companion.call_monitor and companion.call_monitor.lifecycle().get('busy') is True)
+                    resume_guard=bool(companion.session and companion.session.music_resume and (companion.session.music_resume.key is not None or getattr(companion.session.music_resume,"delayed_pause",None) is not None))
+                    due=not (test_active or test_grace or call_busy or resume_guard) and auto in found and fit_sync_device(found[auto]) and time.monotonic()-last_attempt>=AUTO_PERIOD
                     if job:state['code']='gpx-running'
                     elif manual or due:state['code']='connecting'
                     put(db,'ble_live',state)

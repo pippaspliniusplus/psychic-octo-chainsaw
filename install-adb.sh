@@ -9,7 +9,7 @@ esac
 mode="${1:-}"
 adb get-state || { echo "No ADB device. If this is the phone terminal, run bash install-phone.sh instead." >&2; exit 1; }
 adb shell '/usr/bin/python3 -c "import sys,sqlite3,ctypes,fcntl,resource; sys.exit(sys.version_info < (3,10))" && command -v qmlscene && click framework list | grep -F ubuntu-touch-24.04-1.x && systemctl --user show-environment >/dev/null'
-pkg=openexpress.private_0.47.3_all.click
+pkg=openexpress.private_0.50.1_all.click
 test -f "$pkg" || bash build.sh
 adb push "$pkg" /home/phablet/Downloads/
 if adb shell 'command -v pkcon >/dev/null'; then
