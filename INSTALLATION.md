@@ -34,7 +34,8 @@ or restart the phone once. Run startup-check.sh to distinguish installed files
 from an actual user registration.
 
 The previous 0.52.4 physical test launched correctly and passed Python startup
-and service checks despite its installer warnings. The new installer has been
-tested with simulated Click, sudo and D-Bus commands; real Ubuntu Touch install
-and system hooks still need a device retest. See Ubuntu Noble's click(1) manual:
+and service checks despite its installer warnings. On 2027-01-01, the 0.52.5
+physical installation and startup retest passed. The former D-Bus and AppArmor
+cleanup errors were absent; the unsigned signature warning remained as expected.
+See [the installation hardware test](HARDWARE-TEST-0.52.5.md). See Ubuntu Noble's click(1) manual:
 https://manpages.ubuntu.com/manpages/noble/man1/click.1.html

@@ -20,3 +20,6 @@ Experimental, unsigned Ubuntu Touch development build. Download the complete sou
   Click list did not return the application. The 0.52.5 phone installation
   needs physical verification. Existing Health/Calendar and search fixes retained.
 
+
+
+**2027-01-01 hardware update:** [Installation and startup retest passed](../../HARDWARE-TEST-0.52.5.md). The previous D-Bus and AppArmor cleanup warnings were absent; unsigned signature warning remained expected. The original archived binaries and checksums are unchanged.
