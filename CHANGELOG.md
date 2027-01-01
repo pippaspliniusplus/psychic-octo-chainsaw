@@ -1,3 +1,22 @@
+# 0.52.9 · Trusted installation on a read-only phone
+
+- [0.52.8 physical test](HARDWARE-TEST-0.52.8.md): owner reported full signing
+  success; native policy and cryptographic verification passed inside a private
+  mount namespace, Click registered as 0.52.8 and all three services, Python
+  import and mobile.state() passed. The system user-bus and old AppArmor
+  cleanup warnings recurred; they were not signature failures.
+- Add an explicit --temporary-trust PUBLIC_KEY FULL_FINGERPRINT mode to the
+  phone installer for signed releases. Validate the full key pin before
+  privilege, stage a root-owned copy and policy, preserve existing trust
+  files, require a different private mount namespace and read-only binds,
+  require native debsig verification and invoke Click without any bypass.
+  Clean up the temporary mounts and verify registration before helper updates.
+- Retain the normal session-bus probe and visible system-hook diagnostics.
+  No cache deletion, system remount, permanent trust enrollment or
+  unauthenticated fallback. Hook warning root causes remain unconfirmed.
+- No changes to Garmin sync, watch configuration, health data or AppArmor.
+  The integrated 0.52.9 signing and temporary-trust install need device testing.
+
 # 0.52.8 · Direct GnuPG signing verified on phone
 
 - 0.52.7 on-device test: policy selection passed, but the debsigs-generated

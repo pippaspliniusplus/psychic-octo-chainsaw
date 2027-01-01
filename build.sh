@@ -84,7 +84,7 @@ PY
 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$tmp/control" -czf "$tmp/control.tar.gz" .
 echo 2.0 > "$tmp/debian-binary"
 echo 0.4 > "$tmp/_click-binary"
-out="$PWD/openexpress.private_0.52.8_all.click"
+out="$PWD/openexpress.private_0.52.9_all.click"
 (cd "$tmp" && ar rcD package.click debian-binary _click-binary control.tar.gz data.tar.gz && mv package.click "$out")
 # Check the actual finished archive, not just dpkg's permissive extractor.
 python3 -B test_click.py "$out"

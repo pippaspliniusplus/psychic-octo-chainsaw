@@ -71,9 +71,9 @@ class Workflow(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base=pathlib.Path(self.temp.name)
-        self.source=self.base/'openExpress-UT-0.52.8.zip'
-        self.prefix='openExpress-UT-0.52.8/'
-        self.click='openexpress.private_0.52.8_all.click'
+        self.source=self.base/'openExpress-UT-0.52.9.zip'
+        self.prefix='openExpress-UT-0.52.9/'
+        self.click='openexpress.private_0.52.9_all.click'
         self.raw=archive(PARTS)
         self.fpr='0123456789ABCDEF0123456789ABCDEF01234567'
         self.calls=[]
@@ -192,7 +192,7 @@ class PhoneWrapper(unittest.TestCase):
         self.folder=self.downloads/'extracted release'; self.folder.mkdir()
         for name in ('sign-phone.sh','package-signing.py'):
             shutil.copyfile(name,self.folder/name)
-        (self.downloads/'openExpress-UT-0.52.8.zip').touch()
+        (self.downloads/'openExpress-UT-0.52.9.zip').touch()
         bin=self.home/'bin';bin.mkdir()
         launcher=bin/'libertine-launch'
         launcher.write_text('#!/usr/bin/env python3\nimport os,sys,json\nopen(os.path.join(os.environ["HOME"],"launch.json"),"w").write(json.dumps({"args":sys.argv[1:],"display":os.environ.get("DISPLAY")}))\n')
@@ -208,13 +208,13 @@ class PhoneWrapper(unittest.TestCase):
         launch=json.loads((self.home/'launch.json').read_text())
         self.assertEqual(launch['display'],'')
         self.assertEqual(launch['args'][:4],['-i','noble-2','/bin/bash','-c'])
-        self.assertEqual(launch['args'][-4:],['bash','extracted release/package-signing.py','0.52.8',self.fpr])
+        self.assertEqual(launch['args'][-4:],['bash','extracted release/package-signing.py','0.52.9',self.fpr])
     def test_no_unsafe_container_or_short_fingerprint(self):
         self.assertNotEqual(self.invoke(container='noble;false').returncode,0)
         self.assertNotEqual(self.invoke(fpr='A'*16).returncode,0)
         self.assertFalse((self.home/'launch.json').exists())
     def test_does_not_replace_signed_archive(self):
-        (self.downloads/'signed-0.52.8').mkdir()
+        (self.downloads/'signed-0.52.9').mkdir()
         self.assertNotEqual(self.invoke().returncode,0)
         self.assertFalse((self.home/'launch.json').exists())
 
@@ -281,9 +281,9 @@ class Crypto(unittest.TestCase):
     def test_native_signed_release_and_tamper(self):
         # Real integration test on hosts with the native verifier and a working
         # GPG agent; this never enrolls a trust key or modifies the OS.
-        source=self.base/'openExpress-UT-0.52.8.zip'
-        prefix='openExpress-UT-0.52.8/'
-        name='openexpress.private_0.52.8_all.click'
+        source=self.base/'openExpress-UT-0.52.9.zip'
+        prefix='openExpress-UT-0.52.9/'
+        name='openexpress.private_0.52.9_all.click'
         data=archive(PARTS)
         with zipfile.ZipFile(source,'w') as z:
             z.writestr(prefix+name,data)

@@ -13,7 +13,7 @@ downloads=$(realpath "$HOME/Downloads")
 script=$(realpath "$(dirname "$0")/package-signing.py")
 [[ -f "$script" && "$script" == "$downloads/"* ]] || die 'Extract the complete release ZIP under Downloads.'
 rel=${script#"$downloads/"}
-version=0.52.8
+version=0.52.9
 [[ -f "$downloads/openExpress-UT-$version.zip" ]] || die "Download openExpress-UT-$version.zip into Downloads."
 [[ ! -e "$downloads/signed-$version" ]] || die "Output signed-$version already exists. Keep it separate; do not overwrite."
 # Downloads is shared with the container. Always address it from the

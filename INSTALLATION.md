@@ -1,10 +1,27 @@
-# Installation and verification (0.52.8)
+# Installation and verification (0.52.9)
 
 For the owner-signed complete release, first verify its detached ZIP signature
 and enroll the independently confirmed public release key on Ubuntu Touch.
 See [SIGNING.md](SIGNING.md). The default installer verifies a native Click
 origin signature and does not use `--allow-unauthenticated`.
 
+For the standard read-only Ubuntu Touch system, the recommended method is
+explicit temporary trust. Verify the complete signed ZIP and pin the public
+fingerprint independently before extracting. In the verified extracted
+folder, from the normal native phone user:
+
+```bash
+bash install-phone.sh --offline --temporary-trust \
+  /path/to/openexpress-release-key.gpg YOUR_FULL_FINGERPRINT
+bash startup-check.sh
+```
+
+The root filesystem is not remounted. Native verification and Click
+installation occur inside a private mount namespace with read-only temporary
+trust mounts; existing policy files are preserved. No permanent key is
+enrolled and no unauthenticated flag is used. See [SIGNING.md](SIGNING.md).
+
+For a previously enrolled key on a deliberately writable system:
 Run from the verified, complete version-specific ZIP on a logged-in Ubuntu
 Touch 24.04 phone, as the normal phone user:
 
@@ -30,7 +47,7 @@ and `click pkgdir`. A package-specific registration retry is used if necessary.
 Only then are helper services updated. Close the previous app before upgrading.
 Keep the existing data and back up the private inbox/database before upgrades.
 
-Expected: registration for version 0.52.8 and all three services active.
+Expected: registration for version 0.52.9 and all three services active.
 If user D-Bus is unavailable, the installer stops before making changes.
 Open the Terminal from the logged-in Lomiri session and retry. Do not start a
 second D-Bus session, install dbus-launch, or remount the root filesystem.
@@ -40,4 +57,4 @@ exits nonzero, helpers are not upgraded.
 
 [0.52.5 hardware test](HARDWARE-TEST-0.52.5.md): successful physical installation
 and startup on 2027-01-01. The former D-Bus and stale AppArmor-cache warnings
-were absent. The [0.52.7 device diagnostic](HARDWARE-TEST-0.52.7.md) passed both independent and native package verification using direct GnuPG signing. Full 0.52.8 signing, trust enrollment and native installation still require a device retest.
+were absent. The [0.52.7 device diagnostic](HARDWARE-TEST-0.52.7.md) passed both independent and native package verification using direct GnuPG signing. The [0.52.8 physical installation](HARDWARE-TEST-0.52.8.md) passed native temporary trust, package registration and startup, with user-bus and stale AppArmor cache cleanup warnings. The integrated 0.52.9 installer needs a device retest.

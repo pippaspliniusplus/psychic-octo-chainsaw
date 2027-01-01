@@ -5,12 +5,19 @@
 set -euo pipefail
 
 die() { echo "openExpress installer: $*" >&2; exit 1; }
-[[ $# -ge 1 && $# -le 2 ]] || die 'Usage: bash install-click.sh PATH_TO_CLICK [--allow-unsigned]'
+[[ $# -ge 1 ]] || die 'Usage: bash install-click.sh PATH [--allow-unsigned | --temporary-trust PUBLIC_KEY FULL_FINGERPRINT]'
 allow_unsigned=0
-if [[ $# -eq 2 ]]; then
-    [[ "$2" == --allow-unsigned ]] || die 'Unknown installer option.'
-    allow_unsigned=1
-fi
+temporary=0
+case $# in
+    1) ;;
+    2) [[ "$2" == --allow-unsigned ]] || die 'Unknown installer option.'; allow_unsigned=1 ;;
+    4) [[ "$2" == --temporary-trust ]] || die 'Unknown installer option.'
+        temporary=1
+        public=$(realpath -- "$3")
+        fpr=${4^^}
+        [[ -f "$public" && "$fpr" =~ ^[0-9A-F]{40}$ ]] || die 'A public key and full primary fingerprint are required.' ;;
+    *) die 'Invalid arguments; temporary trust cannot be combined with unsigned installation.' ;;
+esac
 script_dir=$(cd "$(dirname "$0")" && pwd)
 [[ $(id -u) -ne 0 ]] || die 'Run as the normal Ubuntu Touch user, not root.'
 command -v click >/dev/null || die 'Click is required.'
@@ -33,10 +40,13 @@ auth=()
 case "$signature_state" in
     signed)
         command -v debsig-verify >/dev/null || die 'Native debsig-verify is required; no installation attempted.'
-        debsig-verify "$pkg" || die 'Native signature verification failed. Check your trusted public key; no installation attempted.'
-        echo "Native Click signature verified."
+        if (( ! temporary )); then
+            debsig-verify "$pkg" || die 'Native signature verification failed. Check your trusted public key; no installation attempted.'
+            echo "Native Click signature verified."
+        fi
         ;;
     unsigned)
+        (( ! temporary )) || die 'Temporary trust requires a signed Click.'
         [[ "$allow_unsigned" -eq 1 ]] || die 'Unsigned development Click. Sign the release first (SIGNING.md), or explicitly use --allow-unsigned for development.'
         echo 'Unsigned development Click explicitly accepted. The native signature warning is expected.'
         auth=(--allow-unauthenticated)
@@ -74,14 +84,30 @@ if ! bus_ok; then
 fi
 echo "User session bus reachable; installing for $user."
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+trust_work=
+trap 'rm -f "$log"; if [[ -n "$trust_work" ]]; then rm -rf -- "$trust_work"; fi' EXIT
 # Only pass the two required session variables through sudo, not the whole environment.
 priv_click() {
     sudo env "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" click "$@"
 }
 # Keep root installer output visible. A nonzero exit is not treated as success.
-if ! priv_click install --user="$user" "${auth[@]}" "$pkg" 2>&1 | tee "$log"; then
-    die 'Click installation failed. Helpers were not updated.'
+if (( temporary )); then
+    command -v unshare >/dev/null || die 'Native unshare is required.'
+    parent_ns=$(readlink /proc/self/ns/mnt) || die 'Cannot identify current mount namespace.'
+    trust_work=$(mktemp -d)
+    python3 "$script_dir/package-signing.py" prepare-trust "$public" "$fpr" "$trust_work/trust" ||
+        die 'Public key validation failed; no privileged installation attempted.'
+    echo 'Using temporary private mount namespace; existing trust files and root filesystem are unchanged.'
+    if ! sudo env "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" \
+        unshare --mount --propagation private /bin/bash -s -- \
+        "$pkg" "$trust_work/trust" "$user" "$actual" "$fpr" "$parent_ns" \
+        < "$script_dir/namespace-install-click.sh" 2>&1 | tee "$log"; then
+        die 'Temporary trust installation failed. Helpers were not updated.'
+    fi
+else
+    if ! priv_click install --user="$user" "${auth[@]}" "$pkg" 2>&1 | tee "$log"; then
+        die 'Click installation failed. Helpers were not updated.'
+    fi
 fi
 if ! manifest_matches openexpress.private 2>/dev/null; then
     echo "Click did not report registration for $user; repairing registration for this package only."
@@ -92,6 +118,11 @@ appdir=$(click pkgdir openexpress.private) || die 'Could not resolve the registe
 [[ -f "$appdir/Main.qml" && -f "$appdir/mobile.py" ]] || die 'Registered application files missing.'
 if grep -Fq 'Unable to connect to user bus' "$log"; then
     echo 'System user-bus hook still reported an error. Registration verified; restart Lomiri/phone if the launcher does not update.' >&2
+    if bus_ok; then
+        echo 'The logged-in user bus remains reachable; the system hook failure was not suppressed.' >&2
+    else
+        echo 'The user bus is no longer reachable; reopen Terminal in Lomiri before launching the app.' >&2
+    fi
 fi
 if grep -Fq 'Error removing' "$log" && grep -Fq '/var/cache/apparmor/' "$log"; then
     echo 'System reported a stale AppArmor cache cleanup error. No cache or policy was deleted or disabled by this installer.' >&2

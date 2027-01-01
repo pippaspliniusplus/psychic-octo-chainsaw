@@ -9,15 +9,20 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 helper_opts=()
 click_opts=()
-for arg in "$@"; do
-    case "$arg" in
-        --offline) helper_opts=(--offline) ;;
-        --allow-unsigned) click_opts=(--allow-unsigned) ;;
-        *) echo "Usage: bash install-phone.sh [--offline] [--allow-unsigned]" >&2; exit 2 ;;
+while (( $# )); do
+    case "$1" in
+        --offline) helper_opts=(--offline); shift ;;
+        --allow-unsigned)
+            (( ${#click_opts[@]} == 0 )) || { echo "Conflicting trust options" >&2; exit 2; }
+            click_opts=(--allow-unsigned); shift ;;
+        --temporary-trust)
+            [[ $# -ge 3 && ${#click_opts[@]} == 0 ]] || { echo "Temporary trust needs a public key and full fingerprint; no unsigned option" >&2; exit 2; }
+            click_opts=(--temporary-trust "$2" "$3"); shift 3 ;;
+        *) echo "Usage: bash install-phone.sh [--offline] [--allow-unsigned | --temporary-trust PUBLIC_KEY FULL_FINGERPRINT]" >&2; exit 2 ;;
     esac
 done
 command -v click >/dev/null || { echo "Ubuntu Touch click command is required." >&2; exit 1; }
-pkg=openexpress.private_0.52.8_all.click
+pkg=openexpress.private_0.52.9_all.click
 test -f "$pkg" || { echo "Extract the complete release ZIP including the Click file." >&2; exit 1; }
 click framework list | grep -F ubuntu-touch-24.04-1.x >/dev/null || {
     echo "This release requires the Ubuntu Touch 24.04-1.x framework." >&2

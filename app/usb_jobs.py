@@ -4,7 +4,7 @@ import time
 import uuid
 from oecommon import device_group,get,put,STALE
 
-BUILD='0.52.8'
+BUILD='0.52.9'
 TTL=120
 ACTIVE=('queued','running')
 PROGRESS=('phase','backend','count','total','added','error_class','errno','exit_code')

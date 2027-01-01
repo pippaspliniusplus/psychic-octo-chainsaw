@@ -1,4 +1,4 @@
-# Trusted package signing — 0.52.8
+# Trusted package signing — 0.52.9
 
 This version **introduces a signing workflow**, not a pre-trusted release
 certificate. The GitHub development ZIP is unsigned until the maintainer signs
@@ -35,7 +35,7 @@ unsigned bundle.
 
 ```bash
 python3 package-signing.py sign-release \
-  ../openExpress-UT-0.52.8.zip YOUR_FULL_FINGERPRINT ../signed-0.52.8
+  ../openExpress-UT-0.52.9.zip YOUR_FULL_FINGERPRINT ../signed-0.52.9
 ```
 
 The signing tool creates a binary detached GnuPG signature over
@@ -83,7 +83,7 @@ bash sign-phone.sh noble-2 YOUR_FULL_FINGERPRINT
 
 Replace the example container ID with the actual container. The wrapper enters
 it for signing, reuses the selected full fingerprint, and creates the signed
-output in `~/Downloads/signed-0.52.8` only after embedded, native and ZIP verification.
+output in `~/Downloads/signed-0.52.9` only after embedded, native and ZIP verification.
 It does not export the private key, modify the system trust store or bypass
 verification. A missing host TLS preload library in the container is already
 ignored by the dynamic loader; the wrapper removes only that absent entry
@@ -101,8 +101,8 @@ Inside the container, with the original ZIP and extracted source in Downloads:
 ```bash
 export GPG_TTY=$(tty)
 cd ~/Downloads
-python3 oe-signing-work/openExpress-UT-0.52.8/package-signing.py \
-  sign-release openExpress-UT-0.52.8.zip YOUR_FULL_FINGERPRINT signed-0.52.8
+python3 oe-signing-work/openExpress-UT-0.52.9/package-signing.py \
+  sign-release openExpress-UT-0.52.9.zip YOUR_FULL_FINGERPRINT signed-0.52.9
 ```
 
 Only unset LD_PRELOAD if it is exactly the missing host TLS padding library;
@@ -118,7 +118,7 @@ one you recorded independently, then verify the entire ZIP on your trusted PC:
 ```bash
 gpg --show-keys --with-fingerprint openexpress-release-key.gpg
 gpgv --keyring "$PWD/openexpress-release-key.gpg" \
-  openExpress-UT-0.52.8.zip.asc openExpress-UT-0.52.8.zip
+  openExpress-UT-0.52.9.zip.asc openExpress-UT-0.52.9.zip
 ```
 
 If the fingerprint is different, the key is expired/revoked, or signature
@@ -128,7 +128,42 @@ scripts, which is why the full ZIP signature matters. Never run installer or
 trust-enrollment scripts from an unverified signed release. Copy the verified
 ZIP and public key to the phone and extract into a fresh directory.
 
-## 4. Enroll the public key for native Click verification (once per phone)
+## 4. Install with temporary trust on a read-only Ubuntu Touch phone
+
+The manual private-namespace method was tested successfully on the phone with
+0.52.8. See [the hardware test](HARDWARE-TEST-0.52.8.md). The integrated 0.52.9
+installer needs a repeat device test. First independently pin the public key
+and verify the complete signed ZIP as in step 3. Extract the verified ZIP in
+a fresh directory; use the **native** phone Terminal, not Libertine.
+
+From the extracted verified release folder:
+
+```bash
+bash install-phone.sh --offline --temporary-trust \
+  /path/to/openexpress-release-key.gpg YOUR_FULL_FINGERPRINT
+bash startup-check.sh
+```
+
+This mode requires native debsig-verify, GnuPG, unshare and working private
+mount namespace support, and the existing debsig trust directories. The
+installer probes the existing user D-Bus session and validates the package
+layout, checksum and manifest. It generates an isolated public-only policy,
+stages a root-owned Click copy and keyring, checks the full fingerprint again,
+generates the strict native policy and preserves existing trust files.
+It confirms a different private mount namespace, uses read-only bind mounts
+of the staging trees, requires debsig-verify to succeed, and invokes native
+Click without the unauthenticated flag. Cleanup removes only its own
+temporary mounts and files; no permanent trust is installed. Each signed
+upgrade needs this explicit trust option again. Unsigned releases and
+conflicting trust options are rejected. No AppArmor changes or root remount.
+
+Do not run this from an unverified ZIP. If the image lacks a verifier, namespace
+support or writable staging area, or verification fails, the installer stops.
+The 0.52.8 device test reported D-Bus and stale AppArmor cleanup warnings even
+though the app registered and startup succeeded. 0.52.9 keeps the bus probe
+and warning diagnostics; the causes of the hook warnings are not resolved.
+
+## Alternative: permanent native trust on an intentionally writable system
 
 On the phone, use the normal logged-in user. From the verified extracted
 folder (adjust the public-key path), enroll the independently recorded
@@ -152,7 +187,7 @@ This enrollment is not equivalent to OpenStore endorsement.
 To verify native trust and then install:
 
 ```bash
-debsig-verify ./openexpress.private_0.52.8_all.click
+debsig-verify ./openexpress.private_0.52.9_all.click
 bash install-phone.sh --offline
 bash startup-check.sh
 ```
@@ -161,12 +196,11 @@ A signed Click is verified by `debsig-verify` and passed to native Click
 installation **without** `--allow-unauthenticated`. An unknown key, invalid
 signature, malformed signature layout or native verification failure stops
 installation. Even `--allow-unsigned` cannot downgrade a signed package that
-fails verification. Trust enrollment and native verification on Ubuntu Touch
-still require a real-device test.
+fails verification. Permanent trust enrollment has not been device-tested. Temporary native verification and installation passed manually on 0.52.8.
 
 ### Development builds only
 
-If you intentionally choose to install the unsigned 0.52.8 development
+If you intentionally choose to install the unsigned 0.52.9 development
 bundle, compare its public checksums and review the source first:
 
 ```bash
