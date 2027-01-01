@@ -13,6 +13,10 @@ import zipfile
 
 UNSIGNED = ('debian-binary', '_click-binary', 'control.tar.gz', 'data.tar.gz')
 SIGNED = UNSIGNED + ('_gpgorigin',)
+# Debian origin signature covers these three members in this exact order.
+# The separate complete ZIP signature also authenticates the Click marker,
+# archive headers, installer and helpers.
+ORIGIN_MEMBERS = ('debian-binary', 'control.tar.gz', 'data.tar.gz')
 MAX_ARCHIVE = 128 * 1024 * 1024
 # debsig-verify >= 0.18 uses the HTTPS namespace; Ubuntu Noble ships 0.29.
 DEBSIG_NAMESPACE = 'https://www.debian.org/debsig/1.0/'
@@ -125,6 +129,37 @@ def prepare_trust(key_file, expected, dest):
     return keyid
 
 
+def origin_payload(parts):
+    return b''.join(parts[name] for name in ORIGIN_MEMBERS)
+
+
+def make_origin(click, original, expected, work):
+    # Direct GnuPG signing passed both independent and native verification on
+    # Ubuntu Touch / Noble Libertine, unlike the debsigs 0.1.26 signing path.
+    payload = work / 'origin-payload'
+    payload.write_bytes(origin_payload(original))
+    signature = work / '_gpgorigin'
+    run('gpg', '--no-options', '--pinentry-mode', 'loopback',
+        '--local-user', expected + '!', '--no-armor', '--detach-sign',
+        '--output', str(signature), str(payload))
+    run('ar', 'rD', str(click), str(signature))
+    signed = click.read_bytes()
+    updated = members(signed)
+    if tuple(updated) != SIGNED or any(original[k] != updated[k] for k in UNSIGNED):
+        raise ValueError('The signing utility modified the Click payload or did not add an origin signature.')
+    # Verify the actual embedded bytes, rather than only the original
+    # standalone signature or pre-sign payload.
+    payload.write_bytes(origin_payload(updated))
+    signature.write_bytes(updated['_gpgorigin'])
+    return signed, payload, signature
+
+
+def verify_pinned(keyring, signature, data):
+    with tempfile.TemporaryDirectory(prefix='oe-verify-') as home:
+        run('gpgv', '--homedir', home, '--keyring', str(keyring),
+            str(signature), str(data))
+
+
 def package_sha(data, name):
     return f'{hashlib.sha256(data).hexdigest()}  {name}\n'.encode()
 
@@ -140,7 +175,7 @@ def sign_release(source, expected, output):
     prefix = f'openExpress-UT-{version}/'
     click_name = f'openexpress.private_{version}_all.click'
     archive_path, checksum_path = prefix + click_name, prefix + 'CLICK-SHA256SUMS'
-    for tool in ('gpg', 'gpgv', 'debsigs', 'debsig-verify'):
+    for tool in ('gpg', 'gpgv', 'ar', 'debsig-verify'):
         if not shutil.which(tool):
             raise ValueError(f'{tool} is required on the signing computer.')
     keys = run('gpg', '--with-colons', '--list-secret-keys', expected, capture_output=True, text=True)
@@ -170,21 +205,19 @@ def sign_release(source, expected, output):
             public = stage / 'openexpress-release-key.gpg'
             public.write_bytes(run('gpg', '--export', expected, capture_output=True).stdout)
             keyid = prepare_trust(public, expected, tmp / 'trust')
-            # Force the exact primary signing key, rather than a different signing subkey.
-            run('debsigs', '--sign=origin', '--default-key=' + expected + '!', str(click))
-            signed = click.read_bytes()
-            updated = members(signed)
-            if tuple(updated) != SIGNED or any(original[k] != updated[k] for k in UNSIGNED):
-                raise ValueError('The signing utility modified the Click payload or did not add an origin signature.')
+            keyring = tmp / 'trust' / 'keyrings' / keyid / 'openexpress.gpg'
+            signed, payload, origin = make_origin(click, original, expected, tmp)
+            print('Verifying embedded origin signature with pinned public key...', flush=True)
+            verify_pinned(keyring, origin, payload)
+            print('Verifying Click with native debsig policy...', flush=True)
             native_args = ('--policies-dir', str(tmp / 'trust' / 'policies'),
                            '--keyrings-dir', str(tmp / 'trust' / 'keyrings'), str(click))
             try:
                 run('debsig-verify', '--verbose', *native_args)
             except subprocess.CalledProcessError:
-                # The 0.52.6 device error was only an exit code; retain a
-                # detailed policy trace on failure. Never accept a failed check.
+                # --verbose after --debug would override debug verbosity.
                 try:
-                    run('debsig-verify', '--debug', '--verbose', *native_args)
+                    run('debsig-verify', '--debug', *native_args)
                 except subprocess.CalledProcessError:
                     pass
                 raise
@@ -196,20 +229,18 @@ def sign_release(source, expected, output):
                         package_sha(signed, click_name) if entry.filename == checksum_path else src.read(entry))
                     dst.writestr(entry, data)
         signature = stage / (source.name + '.asc')
-        run('gpg', '--local-user', expected + '!', '--armor', '--detach-sign',
+        run('gpg', '--no-options', '--pinentry-mode', 'loopback',
+            '--local-user', expected + '!', '--armor', '--detach-sign',
             '--output', str(signature), str(archive))
         # Verify the full ZIP with only the already pinned public keyring.
         # gpgv needs no secret-key agent, import or user trust database.
-        with tempfile.TemporaryDirectory(prefix='oe-verify-') as home:
-            keyring = tmp / 'trust' / 'keyrings' / keyid / 'openexpress.gpg'
-            run('gpgv', '--homedir', home, '--keyring', str(keyring),
-                str(signature), str(archive))
+        verify_pinned(keyring, signature, archive)
         (stage / 'SIGNING-FINGERPRINT.txt').write_text(expected + '\n')
         (stage / 'SHA256SUMS').write_bytes(b''.join(
             package_sha(p.read_bytes(), p.name) for p in (archive, click, signature, public)))
         # Rename an entirely verified output tree; no unsigned fallback or overwrite.
         stage.rename(output)
-    print(f'Signed release verified: {output} (native debsig and detached ZIP signature).')
+    print(f'Signed release verified: {output} (embedded origin, native debsig and detached ZIP signature).')
 
 
 def main():

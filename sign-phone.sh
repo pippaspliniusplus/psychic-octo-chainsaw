@@ -13,7 +13,7 @@ downloads=$(realpath "$HOME/Downloads")
 script=$(realpath "$(dirname "$0")/package-signing.py")
 [[ -f "$script" && "$script" == "$downloads/"* ]] || die 'Extract the complete release ZIP under Downloads.'
 rel=${script#"$downloads/"}
-version=0.52.7
+version=0.52.8
 [[ -f "$downloads/openExpress-UT-$version.zip" ]] || die "Download openExpress-UT-$version.zip into Downloads."
 [[ ! -e "$downloads/signed-$version" ]] || die "Output signed-$version already exists. Keep it separate; do not overwrite."
 # Downloads is shared with the container. Always address it from the
@@ -29,8 +29,8 @@ DISPLAY= exec libertine-launch -i "$1" /bin/bash -c '
     GPG_TTY=$(tty) || { echo "Run the phone signer from an interactive Terminal." >&2; exit 1; }
     export GPG_TTY
     cd "$HOME/Downloads"
-    for tool in gpg gpgv debsigs debsig-verify python3; do
+    for tool in gpg gpgv ar debsig-verify python3; do
         command -v "$tool" >/dev/null || { echo "Missing in Libertine: $tool" >&2; exit 1; }
     done
-    python3 "$1" sign-release "openExpress-UT-$2.zip" "$3" "signed-$2"
+    exec python3 "$1" sign-release "openExpress-UT-$2.zip" "$3" "signed-$2"
 ' bash "$rel" "$version" "$fingerprint"

@@ -1,3 +1,19 @@
+# 0.52.8 · Direct GnuPG signing verified on phone
+
+- 0.52.7 on-device test: policy selection passed, but the debsigs-generated
+  signature failed native verification (exit 13). A diagnostic using direct
+  GnuPG signing over the three Debian archive members then passed both gpgv
+  and debsig-verify 0.29 in Noble Libertine on 2027-01-01.
+- Replace debsigs with direct binary OpenPGP signing and ar insertion;
+  keep all original Click member bytes and forbid unexpected layout.
+  Verify the embedded signature with the pinned public key, then require
+  the native policy verifier and full detached ZIP signature as before.
+- Use terminal loopback passphrase prompts for both signatures; correct
+  debug verbosity on native failure. The private key remains on the phone.
+- See [the device test](HARDWARE-TEST-0.52.7.md) and [signing instructions](SIGNING.md).
+  The full 0.52.8 signing and trusted installation still need testing.
+  No Garmin, watch configuration, health data or AppArmor changes.
+
 # 0.52.7 · Correct native verification policy
 
 - 0.52.6 phone test: Libertine and the owner-controlled signing key worked;

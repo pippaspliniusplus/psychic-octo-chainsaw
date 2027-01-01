@@ -12,7 +12,7 @@ for arg in "$@"; do
 done
 adb get-state || { echo "No ADB device. If this is the phone terminal, run bash install-phone.sh instead." >&2; exit 1; }
 adb shell '/usr/bin/python3 -c "import sys,sqlite3,ctypes,fcntl,resource; sys.exit(sys.version_info < (3,10))" && command -v qmlscene && click framework list | grep -F ubuntu-touch-24.04-1.x && systemctl --user show-environment >/dev/null'
-pkg=openexpress.private_0.52.7_all.click
+pkg=openexpress.private_0.52.8_all.click
 test -f "$pkg" && test -f CLICK-SHA256SUMS || bash build.sh
 stage=$(adb shell 'mktemp -d /home/phablet/.oe-stage-XXXXXXXX' | tr -d '\r')
 [[ "$stage" =~ ^/home/phablet/\.oe-stage-[a-zA-Z0-9]+$ ]]

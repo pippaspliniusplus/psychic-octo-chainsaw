@@ -1,4 +1,4 @@
-# Trusted package signing — 0.52.7
+# Trusted package signing — 0.52.8
 
 This version **introduces a signing workflow**, not a pre-trusted release
 certificate. The GitHub development ZIP is unsigned until the maintainer signs
@@ -9,11 +9,12 @@ your own secure signing computer; publish only the public key and signatures.
 
 ## 1. Create a dedicated key on the signing computer (one time)
 
-Use your Ubuntu desktop or another trusted Debian-family workstation, not the
-phone. Install the native tools there if missing:
+Use a trusted Debian-family workstation or an existing Ubuntu Touch Libertine
+container. The phone workflow is described below. Install the native tools on
+a desktop if missing:
 
 ```bash
-sudo apt install gnupg gpgv debsigs debsig-verify
+sudo apt install gnupg gpgv binutils debsig-verify
 gpg --quick-generate-key "openExpress UT Release Signing" rsa3072 sign 2y
 gpg --list-secret-keys --with-subkey-fingerprint
 ```
@@ -34,17 +35,23 @@ unsigned bundle.
 
 ```bash
 python3 package-signing.py sign-release \
-  ../openExpress-UT-0.52.7.zip YOUR_FULL_FINGERPRINT ../signed-0.52.7
+  ../openExpress-UT-0.52.8.zip YOUR_FULL_FINGERPRINT ../signed-0.52.8
 ```
 
-The signing tool calls **debsigs** to add the native origin signature, validates
-that original Click members are unchanged, and requires **debsig-verify** to
-succeed using a temporary policy and a single-key keyring pinned to the full fingerprint.
-The policy uses the HTTPS namespace required by debsig-verify 0.18 and later
-(including Ubuntu Noble 0.29), and the long issuer key ID in Origin, Selection
-and Verification. The ID is a policy selector, not a substitute for checking
-the complete fingerprint. On failure a verbose debug trace is printed; the
-release is not emitted.
+The signing tool creates a binary detached GnuPG signature over
+`debian-binary`, `control.tar.gz`, and `data.tar.gz` in that order, then
+appends it as `_gpgorigin` using ar. All original Click members must remain
+unchanged. It extracts the actual embedded signature and signed bytes and
+verifies them with gpgv against the pinned full fingerprint. Native
+**debsig-verify** must also succeed using a temporary HTTPS policy and
+single-key keyring. Long issuer IDs select the policy, not replace the full
+fingerprint pin. Failure emits no signed output; debug verbosity is retained.
+The Click marker is checked explicitly and is also covered by the complete ZIP
+signature. Direct GnuPG signing passed both verification checks on the phone
+([0.52.7 diagnostic](HARDWARE-TEST-0.52.7.md)); debsigs is no longer required.
+Both private-key operations use loopback pinentry to request the passphrase
+through GnuPG in the foreground terminal. Never enter a passphrase in a command
+or environment variable.
 The signed Click replaces the original within the output ZIP and the internal
 checksum is refreshed. GPG then creates a detached signature for the whole ZIP; gpgv verifies it
 against the same pinned public keyring without importing into a new key agent.
@@ -59,7 +66,7 @@ maintainer's private key or overwrite an immutable published unsigned build.
 ## Optional: sign on Ubuntu Touch using an existing Libertine key
 
 Keep the original ZIP in `~/Downloads` and extract it under Downloads.
-In Libertine, install `gnupg`, `gpgv`, `debsigs`, `debsig-verify` and `python3`
+In Libertine, install `gnupg`, `gpgv`, `binutils`, `debsig-verify` and `python3`
 using the supported Libertine package manager. Generate and retain a dedicated
 passphrase-protected signing key there (do not create a replacement if one
 already exists). Check it from the native phone Terminal:
@@ -76,17 +83,32 @@ bash sign-phone.sh noble-2 YOUR_FULL_FINGERPRINT
 
 Replace the example container ID with the actual container. The wrapper enters
 it for signing, reuses the selected full fingerprint, and creates the signed
-output in `~/Downloads/signed-0.52.7` only after both native and ZIP verification.
+output in `~/Downloads/signed-0.52.8` only after embedded, native and ZIP verification.
 It does not export the private key, modify the system trust store or bypass
 verification. A missing host TLS preload library in the container is already
 ignored by the dynamic loader; the wrapper removes only that absent entry
 inside the child signing shell, if it is the sole preload.
 
-**0.52.6 device feedback:** signing succeeded but debsig-verify 0.29 returned
-exit 12 (no applicable policy). The new policy fixes the obsolete HTTP
-namespace and uses the long issuer ID for policy matching. The full
-fingerprint remains pinned in the public-only keyring. Actual device signing
-and native trust enrollment need to be retested; no new key is required.
+If the launcher is stopped by shell job control, use an interactive container
+shell instead (the phone diagnostic succeeded with this method):
+
+```bash
+DISPLAY= libertine-launch -i noble-2 /bin/bash
+```
+
+Inside the container, with the original ZIP and extracted source in Downloads:
+
+```bash
+export GPG_TTY=$(tty)
+cd ~/Downloads
+python3 oe-signing-work/openExpress-UT-0.52.8/package-signing.py \
+  sign-release openExpress-UT-0.52.8.zip YOUR_FULL_FINGERPRINT signed-0.52.8
+```
+
+Only unset LD_PRELOAD if it is exactly the missing host TLS padding library;
+do not change the phone OS. No new key is required. The 0.52.7 diagnostic
+proved the signing format and policy on the phone, not yet full release
+signing or system trust enrollment.
 
 ## 3. Verify the complete ZIP before extracting or running any installer
 
@@ -96,7 +118,7 @@ one you recorded independently, then verify the entire ZIP on your trusted PC:
 ```bash
 gpg --show-keys --with-fingerprint openexpress-release-key.gpg
 gpgv --keyring "$PWD/openexpress-release-key.gpg" \
-  openExpress-UT-0.52.7.zip.asc openExpress-UT-0.52.7.zip
+  openExpress-UT-0.52.8.zip.asc openExpress-UT-0.52.8.zip
 ```
 
 If the fingerprint is different, the key is expired/revoked, or signature
@@ -130,7 +152,7 @@ This enrollment is not equivalent to OpenStore endorsement.
 To verify native trust and then install:
 
 ```bash
-debsig-verify ./openexpress.private_0.52.7_all.click
+debsig-verify ./openexpress.private_0.52.8_all.click
 bash install-phone.sh --offline
 bash startup-check.sh
 ```
@@ -144,7 +166,7 @@ still require a real-device test.
 
 ### Development builds only
 
-If you intentionally choose to install the unsigned 0.52.7 development
+If you intentionally choose to install the unsigned 0.52.8 development
 bundle, compare its public checksums and review the source first:
 
 ```bash
@@ -170,3 +192,5 @@ References:
 - Ubuntu Noble debsig-verify manual: https://manpages.ubuntu.com/manpages/noble/man1/debsig-verify.1.html
 - Debian policy syntax: https://sources.debian.org/src/debsig-verify/0.28/doc/policy-syntax.txt
 - Ubuntu Touch Click commands: https://manpages.ubuntu.com/manpages/noble/man1/click.1.html
+
+- Debian origin signing implementation: https://sources.debian.org/src/debsigs/0.1.26/debsigs

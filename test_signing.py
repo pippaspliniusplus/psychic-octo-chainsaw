@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Signing layout, fingerprint pinning and real detached GPG authentication.
 The environment has no native debsig tools; their complete integration is tested
-on signing desktops with debsigs/debsig-verify and on Ubuntu Touch."""
+on signing desktops with ar/debsig-verify and on Ubuntu Touch."""
 import importlib.util
 import pathlib
 import shutil
@@ -50,6 +50,11 @@ class Layout(unittest.TestCase):
         self.assertEqual(tuple(signing.members(archive(PARTS))),signing.UNSIGNED)
     def test_signed_layout(self):
         self.assertEqual(tuple(signing.members(archive(PARTS+[('_gpgorigin',b'sig')]))),signing.SIGNED)
+    def test_origin_payload_excludes_click_marker_and_headers(self):
+        parts=signing.members(archive(PARTS))
+        self.assertEqual(signing.origin_payload(parts),b'2.0\ncontroldata')
+        parts['_gpgorigin']=b'signature'
+        self.assertEqual(signing.origin_payload(parts),b'2.0\ncontroldata')
     def test_bad_layout(self):
         for invalid in (PARTS+[('_gpgorigin',b'')],PARTS+[('_gpgorigin',b'sig'),('_gpgorigin',b'x')],
                         PARTS+[('_gpgother',b'other')],PARTS[::-1]):
@@ -66,14 +71,16 @@ class Workflow(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base=pathlib.Path(self.temp.name)
-        self.source=self.base/'openExpress-UT-0.52.7.zip'
-        self.prefix='openExpress-UT-0.52.7/'
-        self.click='openexpress.private_0.52.7_all.click'
+        self.source=self.base/'openExpress-UT-0.52.8.zip'
+        self.prefix='openExpress-UT-0.52.8/'
+        self.click='openexpress.private_0.52.8_all.click'
         self.raw=archive(PARTS)
         self.fpr='0123456789ABCDEF0123456789ABCDEF01234567'
         self.calls=[]
         self.native_failure=False
+        self.origin_verification_failure=False
         self.zip_verification_failure=False
+        self.tamper_append=False
         self.pin_calls=[]
         with zipfile.ZipFile(self.source,'w') as z:
             z.writestr(self.prefix+self.click,self.raw)
@@ -86,9 +93,14 @@ class Workflow(unittest.TestCase):
             result.stdout=f'sec:::::::::\nfpr:::::::::{self.fpr}:\n'
         elif args[0]=='gpg' and '--export' in args:
             result.stdout=b'public fixture'
-        elif args[0]=='debsigs':
-            path=pathlib.Path(args[-1])
-            path.write_bytes(archive(PARTS+[('_gpgorigin',b'mocked native signature')]))
+        elif args[0]=='ar':
+            self.assertEqual(args[1],'rD')
+            path=pathlib.Path(args[2])
+            signature=pathlib.Path(args[3])
+            self.assertEqual(signature.name,'_gpgorigin')
+            self.assertEqual(signature.read_bytes(),b'mocked native signature')
+            parts=PARTS[:-1]+[('data.tar.gz',b'changed')] if self.tamper_append else PARTS
+            path.write_bytes(archive(parts+[('_gpgorigin',signature.read_bytes())]))
         elif args[0]=='debsig-verify':
             # Exercise the actual policy generator, not a mock policy.
             pol=pathlib.Path(args[args.index('--policies-dir')+1])/self.fpr[-16:]/'openexpress.pol'
@@ -100,9 +112,23 @@ class Workflow(unittest.TestCase):
             keyring=pathlib.Path(args[args.index('--keyring')+1])
             self.assertEqual(keyring.read_bytes(),b'public fixture')
             self.assertEqual(keyring.parent.name,self.fpr[-16:])
-            if self.zip_verification_failure: raise subprocess.CalledProcessError(1,args)
+            if pathlib.Path(args[-2]).name=='_gpgorigin':
+                self.assertEqual(pathlib.Path(args[-2]).read_bytes(),b'mocked native signature')
+                self.assertEqual(pathlib.Path(args[-1]).read_bytes(),b'2.0\ncontroldata')
+                if self.origin_verification_failure: raise subprocess.CalledProcessError(1,args)
+            elif self.zip_verification_failure: raise subprocess.CalledProcessError(1,args)
         elif '--detach-sign' in args:
-            pathlib.Path(args[args.index('--output')+1]).write_bytes(b'mocked detached signature')
+            self.assertIn('--pinentry-mode',args)
+            self.assertEqual(args[args.index('--pinentry-mode')+1],'loopback')
+            self.assertEqual(args[args.index('--local-user')+1],self.fpr+'!')
+            path=pathlib.Path(args[args.index('--output')+1])
+            if path.name=='_gpgorigin':
+                self.assertIn('--no-armor',args)
+                self.assertEqual(pathlib.Path(args[-1]).read_bytes(),b'2.0\ncontroldata')
+                path.write_bytes(b'mocked native signature')
+            else:
+                self.assertIn('--armor',args)
+                path.write_bytes(b'mocked detached signature')
         return result
     def fake_public_key(self,key_file,expected,dest):
         self.pin_calls.append(expected)
@@ -122,7 +148,10 @@ class Workflow(unittest.TestCase):
             self.assertEqual(z.read(self.prefix+'CLICK-SHA256SUMS'),signing.package_sha(signed,self.click))
             self.assertEqual(z.read(self.prefix+'helper/example.py'),b'helper code')
         self.assertEqual((output/self.click).read_bytes(),signed)
-        self.assertIn('--default-key='+self.fpr+'!',next(c for c in self.calls if c[0]=='debsigs'))
+        self.assertFalse(any(c[0]=='debsigs' for c in self.calls))
+        self.assertEqual(len([c for c in self.calls if c[0]=='gpgv']),2)
+        self.assertLess(next(i for i,c in enumerate(self.calls) if c[0]=='gpgv'),
+                        next(i for i,c in enumerate(self.calls) if c[0]=='debsig-verify'))
         self.assertTrue(any(c[0]=='debsig-verify' for c in self.calls))
         self.assertTrue(any(c[0]=='gpgv' for c in self.calls))
         self.assertEqual(self.pin_calls,[self.fpr])
@@ -130,9 +159,20 @@ class Workflow(unittest.TestCase):
         self.native_failure=True
         with self.assertRaises(subprocess.CalledProcessError): self.execute()
         self.assertFalse((self.base/'signed').exists())
-        self.assertFalse(any('--detach-sign' in c for c in self.calls))
+        self.assertEqual(len([c for c in self.calls if '--detach-sign' in c]),1)
         self.assertEqual(len([c for c in self.calls if c[0]=='debsig-verify']),2)
-        self.assertTrue(any(c[0]=='debsig-verify' and '--debug' in c for c in self.calls))
+        debug=next(c for c in self.calls if c[0]=='debsig-verify' and '--debug' in c)
+        self.assertNotIn('--verbose',debug)
+    def test_origin_verification_failure_no_release(self):
+        self.origin_verification_failure=True
+        with self.assertRaises(subprocess.CalledProcessError): self.execute()
+        self.assertFalse((self.base/'signed').exists())
+        self.assertFalse(any(c[0]=='debsig-verify' for c in self.calls))
+    def test_modified_payload_rejected_before_verification(self):
+        self.tamper_append=True
+        with self.assertRaises(ValueError): self.execute()
+        self.assertFalse((self.base/'signed').exists())
+        self.assertFalse(any(c[0]=='gpgv' for c in self.calls))
     def test_detached_zip_failure_no_release(self):
         self.zip_verification_failure=True
         with self.assertRaises(subprocess.CalledProcessError): self.execute()
@@ -152,7 +192,7 @@ class PhoneWrapper(unittest.TestCase):
         self.folder=self.downloads/'extracted release'; self.folder.mkdir()
         for name in ('sign-phone.sh','package-signing.py'):
             shutil.copyfile(name,self.folder/name)
-        (self.downloads/'openExpress-UT-0.52.7.zip').touch()
+        (self.downloads/'openExpress-UT-0.52.8.zip').touch()
         bin=self.home/'bin';bin.mkdir()
         launcher=bin/'libertine-launch'
         launcher.write_text('#!/usr/bin/env python3\nimport os,sys,json\nopen(os.path.join(os.environ["HOME"],"launch.json"),"w").write(json.dumps({"args":sys.argv[1:],"display":os.environ.get("DISPLAY")}))\n')
@@ -168,13 +208,13 @@ class PhoneWrapper(unittest.TestCase):
         launch=json.loads((self.home/'launch.json').read_text())
         self.assertEqual(launch['display'],'')
         self.assertEqual(launch['args'][:4],['-i','noble-2','/bin/bash','-c'])
-        self.assertEqual(launch['args'][-4:],['bash','extracted release/package-signing.py','0.52.7',self.fpr])
+        self.assertEqual(launch['args'][-4:],['bash','extracted release/package-signing.py','0.52.8',self.fpr])
     def test_no_unsafe_container_or_short_fingerprint(self):
         self.assertNotEqual(self.invoke(container='noble;false').returncode,0)
         self.assertNotEqual(self.invoke(fpr='A'*16).returncode,0)
         self.assertFalse((self.home/'launch.json').exists())
     def test_does_not_replace_signed_archive(self):
-        (self.downloads/'signed-0.52.7').mkdir()
+        (self.downloads/'signed-0.52.8').mkdir()
         self.assertNotEqual(self.invoke().returncode,0)
         self.assertFalse((self.home/'launch.json').exists())
 
@@ -236,14 +276,14 @@ class Crypto(unittest.TestCase):
         self.assertEqual(subprocess.run(verify,capture_output=True).returncode,0)
         data.write_bytes(b'tampered helper code')
         self.assertNotEqual(subprocess.run(verify,capture_output=True).returncode,0)
-    @unittest.skipUnless(all(shutil.which(x) for x in ('debsigs','debsig-verify','gpgv')),
+    @unittest.skipUnless(all(shutil.which(x) for x in ('ar','debsig-verify','gpgv')),
                          'Native debsig and gpgv tools unavailable')
     def test_native_signed_release_and_tamper(self):
         # Real integration test on hosts with the native verifier and a working
         # GPG agent; this never enrolls a trust key or modifies the OS.
-        source=self.base/'openExpress-UT-0.52.7.zip'
-        prefix='openExpress-UT-0.52.7/'
-        name='openexpress.private_0.52.7_all.click'
+        source=self.base/'openExpress-UT-0.52.8.zip'
+        prefix='openExpress-UT-0.52.8/'
+        name='openexpress.private_0.52.8_all.click'
         data=archive(PARTS)
         with zipfile.ZipFile(source,'w') as z:
             z.writestr(prefix+name,data)
