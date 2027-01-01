@@ -10,3 +10,9 @@ __pycache__/
 inbox/
 build/
 .env
+signed-*/
+*.asc
+*.gpg
+*.kbx
+*.key
+private-keys-v1.d/

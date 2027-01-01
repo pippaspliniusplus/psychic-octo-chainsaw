@@ -11,8 +11,9 @@ import tarfile
 path=sys.argv[1]
 def member(name):
     return subprocess.check_output(['ar','p',path,name])
-assert subprocess.check_output(['ar','t',path],text=True).splitlines()==[
-    'debian-binary','_click-binary','control.tar.gz','data.tar.gz']
+assert subprocess.check_output(['ar','t',path],text=True).splitlines() in (
+    ['debian-binary','_click-binary','control.tar.gz','data.tar.gz'],
+    ['debian-binary','_click-binary','control.tar.gz','data.tar.gz','_gpgorigin'])
 assert member('debian-binary')==b'2.0\n'
 assert member('_click-binary')==b'0.4\n'
 with tarfile.open(fileobj=io.BytesIO(member('control.tar.gz')),mode='r:gz') as ctl:

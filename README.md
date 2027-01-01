@@ -1,4 +1,21 @@
-# openExpress for Ubuntu Touch · 0.52.5
+# openExpress for Ubuntu Touch · 0.52.6
+
+# 0.52.6 · Owner-controlled native Click signing workflow
+
+- Introduces a maintainer-held OpenPGP key workflow using debsigs origin signatures
+  and native debsig-verify. The signer verifies the package in an isolated policy
+  and keyring before emitting signed output. The entire signed-release ZIP also
+  receives a detached OpenPGP signature to authenticate helper code and installers.
+- Adds explicit public-key/fingerprint enrollment, with no silent trust-store
+  changes, no automatic system remount and no security-policy bypass.
+- Phone and ADB installation now reject unsigned Clicks by default; only the
+  explicit --allow-unsigned development option permits genuinely unsigned builds.
+  A signed Click with unknown/invalid signature never falls back to unsigned.
+- No release private key is held by this build environment. The GitHub 0.52.6 ZIP
+  is signing-ready, not a trusted signed package; the owner must sign it on a
+  secure workstation and verify phone enrollment. See [SIGNING.md](SIGNING.md).
+- [0.52.5 phone installation and startup passed](HARDWARE-TEST-0.52.5.md).
+  No watch configuration or sync changes in this version.
 
 # 0.52.5 · User-session Click installation and verification
 
@@ -15,8 +32,8 @@
   system package or activity data is removed or bypassed by the installer.
 - 0.52.4 hardware feedback: the app launched with the correct version and
   all three helper services active; Python import and mobile.state passed.
-  Click list did not return the application. The 0.52.5 phone installation
-  needs physical verification. Existing Health/Calendar and search fixes retained.
+  Click list did not return the application. The 0.52.5 phone installation passed on 2027-01-01; see
+  [hardware test](HARDWARE-TEST-0.52.5.md). Existing Health/Calendar and search fixes retained.
 
 # 0.52.4 · Fixed search for Settings and device status
 
@@ -358,7 +375,7 @@ Back up the private inbox and database, disconnect the watch, and close the old 
 bash install-phone.sh
 ```
 
-This verifies the Click checksum and manifest, checks the active user D-Bus session, installs for that user and verifies the registered version before installing USB, Bluetooth and report helpers. Run the script as the normal user, not sudo. The signature warning is expected for an unsigned development package; install only builds you trust. No root-filesystem remount, system APT install, security-policy modification or system package upgrade is performed. When a library is missing, the dependency installer needs an internet connection to retrieve authenticated Ubuntu Noble packages using an isolated APT configuration. See [dependency notes](DEPENDENCIES.md) and [installation troubleshooting](INSTALLATION.md).
+This verifies the Click checksum and manifest, checks the active user D-Bus session, installs for that user and verifies the registered version before installing USB, Bluetooth and report helpers. Run the script as the normal user, not sudo. The default path requires a native trusted signature. For the unsigned development ZIP, explicitly use `--allow-unsigned`; the signature warning remains expected. Verify the complete signed ZIP first and enroll the independently confirmed public key as described in [SIGNING.md](SIGNING.md). No root-filesystem remount, system APT install, security-policy modification or system package upgrade is performed. When a library is missing, the dependency installer needs an internet connection to retrieve authenticated Ubuntu Noble packages using an isolated APT configuration. See [dependency notes](DEPENDENCIES.md) and [installation troubleshooting](INSTALLATION.md).
 
 **From an Ubuntu PC:** connect one unlocked Ubuntu Touch phone in developer mode and run
 
@@ -372,7 +389,7 @@ The ADB installer stages the complete package, validates its checksum and uses t
 **Viewer only** – if an old helper is installed, disable both helpers first using the removal commands below. Installing the Click alone does not upgrade or stop existing helpers. On the phone, install just the app using
 
 ```bash
-bash install-click.sh ./openexpress.private_0.52.5_all.click
+bash install-click.sh ./openexpress.private_0.52.6_all.click
 mkdir -p ~/.local/share/openexpress.private/inbox
 cp sample.fit ~/.local/share/openexpress.private/inbox/
 ```

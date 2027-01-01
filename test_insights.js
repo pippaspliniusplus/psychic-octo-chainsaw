@@ -752,7 +752,7 @@ console.log("GPSMAP live discovery-to-track-import route, exact identity and pro
 
 // Group order and transport-specific actions with multiple paired devices.
 state.page=2;state.de=false;state.gpxBleRequesting=false;
-state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.52.5"};
+state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.52.6"};
 state.bluetooth={code:"ready",devices:[{id:"gps1",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:05"},{id:"gps2",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:06"},{id:"watch",name:"Instinct 2S Solar",group:"watch"},{id:"bpm",name:"Index BPM",group:"bpm"},{id:"scale",name:"Index S2",group:"scale"}]};
 state.info={gpx:{online:true},gpx_ble:{online:true},trusted:[],last:{}};
 let grouped=app.buildRows();
@@ -852,7 +852,7 @@ let generic=grouped.filter(x=>x.action==="ble_sync");
 assert.deepStrictEqual(generic.map(x=>x.value),["watch","bpm"]);
 assert(!grouped.some(x=>x.action==="gpx_pull")); // the connected mass-storage device is a watch
 assert(grouped.some(x=>x.action==="sync"&&x.value==="usb-watch"));
-assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.52.5"));
+assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.52.6"));
 state.info.usb_attempt={group:"watch",mode:"verify",code:"failed",requested:1798580346,started:1798580350,finished:1798580355,error:"worker-exit",phase:"listing",exit_code:1};
 let failedUsb=app.buildRows();
 assert(failedUsb.some(x=>x.heading==="Latest USB attempt · USB import process stopped unexpectedly"));
@@ -865,7 +865,7 @@ state.info.usb_attempt={};state.info.usb_pending=false;
 delete state.live.helper_build;
 assert(app.buildRows().some(x=>x.heading==="Update USB helper"));
 assert(!app.buildRows().some(x=>x.action==="verify"));
-state.live.helper_build="0.52.5";
+state.live.helper_build="0.52.6";
 
 let recovery=grouped.find(x=>x.action==="ble_recovery");assert(recovery&&recovery.value==="watch");
 app.act(recovery);assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_recovery","watch"]]);
@@ -1062,7 +1062,7 @@ state.de=false;
 
 // Search live device settings and status rather than just headings.
 state.page=2;
-state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.52.5"};
+state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.52.6"};
 state.info.usb_pending=false;
 state.info.last={finished:1,group:"watch",recovery_scan:true,added:1,skipped:2,failed:1,catalog_folder_count:2,file_catalog:[
     {folder:"Garmin/Activity/Archive",total:4,activity_added:1,activity_known:2,failed:1},

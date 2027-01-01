@@ -26,14 +26,16 @@ elif cmd=='sudo':
     for assignment in args[1:3]:
         k,v=assignment.split('=',1);env[k]=v
     os.execvpe(args[3],args[3:],env)
+elif cmd=='debsig-verify':
+    sys.exit(1 if os.environ.get('MOCK_SIGNATURE_FAIL') else 0)
 elif cmd=='click':
     if args[:2]==['framework','list']: print('ubuntu-touch-24.04-1.x')
     elif args[0]=='info':
         if args[1]=='openexpress.private' and not (root/'registered').exists(): sys.exit(1)
-        print(json.dumps({'name':'openexpress.private','version':(root/'registered').read_text() if args[1]=='openexpress.private' else '0.52.5'}))
+        print(json.dumps({'name':'openexpress.private','version':(root/'registered').read_text() if args[1]=='openexpress.private' else '0.52.6'}))
     elif args[0]=='install':
         if os.environ.get('MOCK_INSTALL_FAIL'): sys.exit(12)
-        if not os.environ.get('MOCK_REGISTER_FIX'): (root/'registered').write_text('0.52.5')
+        if not os.environ.get('MOCK_REGISTER_FIX'): (root/'registered').write_text('0.52.6')
         if os.environ.get('MOCK_WARN'):
             print('Unable to connect to user bus: dbus-launch')
             print("ERROR: Error removing '/var/cache/apparmor/click_openexpress.private_openexpress_0.52.1'")
@@ -50,15 +52,24 @@ class Installer(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)
         self.bin=self.root/'bin'; self.bin.mkdir()
-        for cmd in ('id','busctl','sudo','click'):
+        for cmd in ('id','busctl','sudo','click','debsig-verify'):
             f=self.bin/cmd;f.write_text(MOCK);f.chmod(0o755)
         installed=self.root/'installed';installed.mkdir()
         for name in ('Main.qml','mobile.py'): (installed/name).touch()
-        self.pkg=self.root/'openexpress.private_0.52.5_all.click';self.pkg.write_bytes(b'fake Click')
-        (self.root/'CLICK-SHA256SUMS').write_text(hashlib.sha256(self.pkg.read_bytes()).hexdigest()+'  '+self.pkg.name+'\n')
+        self.pkg=self.root/'openexpress.private_0.52.6_all.click';self.write_click()
         self.env=dict(os.environ,PATH=str(self.bin)+':'+os.environ['PATH'],MOCK_DIR=str(self.root),DBUS_SESSION_BUS_ADDRESS='unix:path=/mock/bus',XDG_RUNTIME_DIR='/mock/runtime')
-    def run_install(self,**flags):
-        result=subprocess.run(['bash',str(SCRIPT),str(self.pkg)],env=dict(self.env,**flags),text=True,capture_output=True)
+    def write_click(self, signed=False):
+        members=[('debian-binary',b'2.0\n'),('_click-binary',b'0.4\n'),('control.tar.gz',b'fake control'),('data.tar.gz',b'fake data')]
+        if signed: members.append(('_gpgorigin',b'fake signature'))
+        payload=b'!<arch>\n'
+        for name,data in members:
+            payload+=(f'{name+"/":<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n').encode()+data
+            if len(data)%2: payload+=b'\n'
+        self.pkg.write_bytes(payload)
+        (self.root/'CLICK-SHA256SUMS').write_text(hashlib.sha256(payload).hexdigest()+'  '+self.pkg.name+'\n')
+    def run_install(self,allow_unsigned=True,**flags):
+        opts=['--allow-unsigned'] if allow_unsigned else []
+        result=subprocess.run(['bash',str(SCRIPT),str(self.pkg),*opts],env=dict(self.env,**flags),text=True,capture_output=True)
         calls=[json.loads(line) for line in (self.root/'calls').read_text().splitlines()] if (self.root/'calls').exists() else []
         return result,calls
     def test_explicit_user_and_bus(self):
@@ -69,11 +80,12 @@ class Installer(unittest.TestCase):
         self.assertIn('XDG_RUNTIME_DIR=/mock/runtime',install)
         self.assertIn('--user=phablet',install)
         self.assertNotIn('--all-users',install)
+        self.assertIn('--allow-unauthenticated',install)
         self.assertIn('Registered and verified',r.stdout)
     def test_registration_repair_and_original_warnings(self):
         r,calls=self.run_install(MOCK_REGISTER_FIX='1',MOCK_WARN='1')
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
-        self.assertIn(['click','register','--user=phablet','openexpress.private','0.52.5'],calls)
+        self.assertIn(['click','register','--user=phablet','openexpress.private','0.52.6'],calls)
         self.assertIn('Error removing',r.stdout)
         self.assertIn('No cache or policy was deleted',r.stderr)
         self.assertIn('System user-bus hook still reported',r.stderr)
@@ -96,4 +108,33 @@ class Installer(unittest.TestCase):
         r,calls=self.run_install(MOCK_REGISTER_FIX='1',MOCK_REGISTER_FAIL='1')
         self.assertNotEqual(r.returncode,0)
         self.assertIn('registration failed',r.stderr)
+    def test_unsigned_requires_explicit_development_opt_in(self):
+        r,calls=self.run_install(allow_unsigned=False)
+        self.assertNotEqual(r.returncode,0)
+        self.assertIn('Unsigned development Click',r.stderr)
+        self.assertFalse(any(x[0]=='sudo' for x in calls))
+    def test_signed_click_never_uses_unauthenticated(self):
+        self.write_click(signed=True)
+        for allow_unsigned in (False,True):
+            with self.subTest(allow_unsigned=allow_unsigned):
+                (self.root/'calls').unlink(missing_ok=True)
+                r,calls=self.run_install(allow_unsigned=allow_unsigned)
+                self.assertEqual(r.returncode,0,r.stderr)
+                install=next(x for x in calls if x[:2]==['sudo','env'])
+                self.assertNotIn('--allow-unauthenticated',install)
+                self.assertTrue(any(x[0]=='debsig-verify' for x in calls))
+                self.assertIn('Native Click signature verified',r.stdout)
+    def test_bad_signed_click_does_not_downgrade(self):
+        self.write_click(signed=True)
+        r,calls=self.run_install(MOCK_SIGNATURE_FAIL='1')
+        self.assertNotEqual(r.returncode,0)
+        self.assertIn('Native signature verification failed',r.stderr)
+        self.assertFalse(any(x[0]=='sudo' for x in calls))
+    def test_malformed_signature_layout_with_updated_checksum_fails(self):
+        self.pkg.write_bytes(b'not an ar file')
+        (self.root/'CLICK-SHA256SUMS').write_text(hashlib.sha256(self.pkg.read_bytes()).hexdigest()+'  '+self.pkg.name+'\n')
+        r,calls=self.run_install()
+        self.assertNotEqual(r.returncode,0)
+        self.assertIn('Invalid Click signature layout',r.stderr)
+        self.assertFalse(any(x[0]=='sudo' for x in calls))
 if __name__=='__main__': unittest.main(verbosity=2)

@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 LC_ALL=C python3 -B test_qml_startup.py
 python3 -B test_install_click.py
+python3 -B test_signing.py
 python3 -B test.py
 python3 -B test_mtp.py
 python3 -B test_release.py
@@ -83,7 +84,7 @@ PY
 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$tmp/control" -czf "$tmp/control.tar.gz" .
 echo 2.0 > "$tmp/debian-binary"
 echo 0.4 > "$tmp/_click-binary"
-out="$PWD/openexpress.private_0.52.5_all.click"
+out="$PWD/openexpress.private_0.52.6_all.click"
 (cd "$tmp" && ar rcD package.click debian-binary _click-binary control.tar.gz data.tar.gz && mv package.click "$out")
 # Check the actual finished archive, not just dpkg's permissive extractor.
 python3 -B test_click.py "$out"

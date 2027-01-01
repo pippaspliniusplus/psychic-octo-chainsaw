@@ -1,3 +1,20 @@
+# 0.52.6 · Owner-controlled native Click signing workflow
+
+- Introduces a maintainer-held OpenPGP key workflow using debsigs origin signatures
+  and native debsig-verify. The signer verifies the package in an isolated policy
+  and keyring before emitting signed output. The entire signed-release ZIP also
+  receives a detached OpenPGP signature to authenticate helper code and installers.
+- Adds explicit public-key/fingerprint enrollment, with no silent trust-store
+  changes, no automatic system remount and no security-policy bypass.
+- Phone and ADB installation now reject unsigned Clicks by default; only the
+  explicit --allow-unsigned development option permits genuinely unsigned builds.
+  A signed Click with unknown/invalid signature never falls back to unsigned.
+- No release private key is held by this build environment. The GitHub 0.52.6 ZIP
+  is signing-ready, not a trusted signed package; the owner must sign it on a
+  secure workstation and verify phone enrollment. See [SIGNING.md](SIGNING.md).
+- [0.52.5 phone installation and startup passed](HARDWARE-TEST-0.52.5.md).
+  No watch configuration or sync changes in this version.
+
 # 0.52.5 · User-session Click installation and verification
 
 - Both phone and ADB installers target the logged-in user instead of all users.
@@ -13,8 +30,8 @@
   system package or activity data is removed or bypassed by the installer.
 - 0.52.4 hardware feedback: the app launched with the correct version and
   all three helper services active; Python import and mobile.state passed.
-  Click list did not return the application. The 0.52.5 phone installation
-  needs physical verification. Existing Health/Calendar and search fixes retained.
+  Click list did not return the application. The 0.52.5 phone installation passed on 2027-01-01; see
+  [hardware test](HARDWARE-TEST-0.52.5.md). Existing Health/Calendar and search fixes retained.
 
 # 0.52.4 · Fixed search for Settings and device status
 
