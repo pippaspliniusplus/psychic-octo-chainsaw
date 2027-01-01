@@ -57,6 +57,6 @@ exits nonzero, helpers are not upgraded.
 
 [0.52.5 hardware test](HARDWARE-TEST-0.52.5.md): successful physical installation
 and startup on 2027-01-01. The former D-Bus and stale AppArmor-cache warnings
-were absent. The [0.52.7 device diagnostic](HARDWARE-TEST-0.52.7.md) passed both independent and native package verification using direct GnuPG signing. The [0.52.8 physical installation](HARDWARE-TEST-0.52.8.md) passed native temporary trust, package registration and startup, with user-bus and stale AppArmor cache cleanup warnings. The integrated 0.52.9 installer needs a device retest.
+were absent. The [0.52.7 device diagnostic](HARDWARE-TEST-0.52.7.md) passed both independent and native package verification using direct GnuPG signing. The [0.52.8 physical installation](HARDWARE-TEST-0.52.8.md) passed native temporary trust, package registration and startup, with user-bus and stale AppArmor cache cleanup warnings. The integrated temporary-trust workflow was reported successful with [0.52.10](HARDWARE-TEST-0.52.10.md) on 2027-01-01; no separate system-hook diagnostic log was provided for that follow-up.
 
 0.52.10 retains the same temporary-trust installation procedure; this release fixes search keyboard lifecycle on rotation. See [SEARCH-KEYBOARD.md](SEARCH-KEYBOARD.md).

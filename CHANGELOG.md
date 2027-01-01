@@ -13,8 +13,9 @@
   dismiss the keyboard. Existing Enter, Escape, page navigation and action
   handling share the same focus cleanup.
 - Add a [search keyboard regression and phone test checklist](SEARCH-KEYBOARD.md).
-  The Qt syntax parser and mock lifecycle tests pass; actual Lomiri keyboard
-  behavior during hardware rotation still needs a device retest.
+  The Qt syntax parser and mock lifecycle tests pass. On 2027-01-01, the
+  device owner confirmed successful signing, trusted installation and the
+  original keyboard rotation bug fixed: [hardware test](HARDWARE-TEST-0.52.10.md).
 - No changes to Garmin sync, watch configuration, health data or the
   temporary-trust signing/install protocol.
 

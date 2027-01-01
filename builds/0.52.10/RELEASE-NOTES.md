@@ -19,8 +19,14 @@ installation tests; the private-key integration class was skipped because
 the build environment lacks a working GPG agent/native verifier. The new
 mocked search keyboard lifecycle JavaScript tests and existing keyboard-free
 search regression tests passed, as did the Qt 5 QML syntax parser and Click
-archive checks. The actual Lomiri keyboard rotation behavior still requires
-physical device retesting.
+archive checks. The physical device retest was pending at build time.
 
 See [SEARCH-KEYBOARD.md](../../SEARCH-KEYBOARD.md) for reproduction and
 device checklist, [SIGNING.md](../../SIGNING.md) and [INSTALLATION.md](../../INSTALLATION.md).
+
+**Hardware follow-up (2027-01-01): PASS.** The device owner confirmed success
+signing 0.52.10, installing with the trusted temporary-namespace workflow,
+and resolving the reported stuck keyboard after rotation. See the
+[full hardware test](../../HARDWARE-TEST-0.52.10.md). Individual checklist
+cases and earlier system-hook warnings were not separately reported.
+The original downloadable ZIP and checksums are unchanged.
