@@ -20,14 +20,14 @@ const data={
 };
 const calls=[];
 const today="2026-03-29";
-const state={page:5,calendarDay:"2026-03-27",currentDay:today,fromCalendar:false,selected:null,stats:{},dayStats:{},dayRequest:0,
+const state={page:5,calendarDay:"2026-03-27",currentDay:today,fromCalendar:false,selected:null,stats:{},dayStats:{},dayRequest:0,dayPending:false,
     healthDay:"",healthMode:"daily",periodMode:"week",periodAnchor:today,periodOrigin:0,periodRequest:0,periodData:{},
     de:false,imperial:false,dark:true,errorText:"",
     dataSet:{rows:[],snapshots:[],calendar_days:{},wellness_days:[],week:[0,0,0],issues:[],notes:[]},
-    info:{},diagnosticExpanded:{},diagnosticRequesting:false,diagnosticFeedback:{},archiveSelected:null,archiveResult:{},archiveRaw:false,archiveRequest:0,gpxBleRequesting:false,pdfRequesting:false,pdfFeedback:{},live:{},bluetooth:{},filterName:"",sportFilters:[""],tabs:["Home","Activities","Devices","Settings","Health","Calendar"],
+    info:{},diagnosticExpanded:{},diagnosticRequesting:false,diagnosticFeedback:{},archiveSearch:"",archiveSelected:null,archiveResult:{},archiveRaw:false,archiveRequest:0,gpxBleRequesting:false,pdfRequesting:false,pdfFeedback:{},live:{},bluetooth:{},filterName:"",sportFilters:[""],tabs:["Home","Activities","Devices","Settings","Health","Calendar"],
     feed:{positionViewAtBeginning(){}},Qt:{formatDate(){return today},formatDateTime(){return today}},
     py:{call(name,args,cb){calls.push([name,args,cb])}}};
-const app=new Function("state","with(state){"+logic+"\nreturn {buildRows,reconcileDeviceRows,syncDeviceRows,act,go,loadPeriod,periodMetric,periodCaption,saveManual,deleteManual,cancelManual};}")(state);
+const app=new Function("state","with(state){"+logic+"\nreturn {buildRows,filterSearchRows,searchText,setSearchQuery,reconcileDeviceRows,syncDeviceRows,syncHealthRows,act,go,loadPeriod,periodMetric,periodCaption,saveManual,deleteManual,cancelManual};}")(state);
 app.act(app.buildRows().find(x=>x.action==="statistics"));
 assert.strictEqual(state.page,6);assert.strictEqual(state.periodOrigin,5);
 assert.deepStrictEqual(calls[0].slice(0,2),["mobile.period_stats",["week","2026-03-27"]]);
@@ -752,7 +752,7 @@ console.log("GPSMAP live discovery-to-track-import route, exact identity and pro
 
 // Group order and transport-specific actions with multiple paired devices.
 state.page=2;state.de=false;state.gpxBleRequesting=false;
-state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.52.1"};
+state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.52.5"};
 state.bluetooth={code:"ready",devices:[{id:"gps1",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:05"},{id:"gps2",name:"GPSMAP 66i",gps:true,identity_suffix:"03:04:06"},{id:"watch",name:"Instinct 2S Solar",group:"watch"},{id:"bpm",name:"Index BPM",group:"bpm"},{id:"scale",name:"Index S2",group:"scale"}]};
 state.info={gpx:{online:true},gpx_ble:{online:true},trusted:[],last:{}};
 let grouped=app.buildRows();
@@ -852,7 +852,7 @@ let generic=grouped.filter(x=>x.action==="ble_sync");
 assert.deepStrictEqual(generic.map(x=>x.value),["watch","bpm"]);
 assert(!grouped.some(x=>x.action==="gpx_pull")); // the connected mass-storage device is a watch
 assert(grouped.some(x=>x.action==="sync"&&x.value==="usb-watch"));
-assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.52.1"));
+assert(grouped.some(x=>x.heading==="USB helper version"&&x.body==="0.52.5"));
 state.info.usb_attempt={group:"watch",mode:"verify",code:"failed",requested:1798580346,started:1798580350,finished:1798580355,error:"worker-exit",phase:"listing",exit_code:1};
 let failedUsb=app.buildRows();
 assert(failedUsb.some(x=>x.heading==="Latest USB attempt · USB import process stopped unexpectedly"));
@@ -865,7 +865,7 @@ state.info.usb_attempt={};state.info.usb_pending=false;
 delete state.live.helper_build;
 assert(app.buildRows().some(x=>x.heading==="Update USB helper"));
 assert(!app.buildRows().some(x=>x.action==="verify"));
-state.live.helper_build="0.52.1";
+state.live.helper_build="0.52.5";
 
 let recovery=grouped.find(x=>x.action==="ble_recovery");assert(recovery&&recovery.value==="watch");
 app.act(recovery);assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["ble_recovery","watch"]]);
@@ -1019,3 +1019,110 @@ assert(app.buildRows().some(x=>x.heading==="Message 241"&&x.body.includes("#0: 4
 app.act(app.buildRows().find(x=>x.action==="devices"));
 assert.equal(state.page,2);
 console.log("Private supplemental FIT navigation, explicit raw preview, metadata-only diagnostic export routing passed");
+
+// The rolling Health chart keeps the same model row and viewport anchor
+// as its time labels advance. A user flick defers model reconciliation.
+state.page=4;state.selected=null;state.healthMode="daily";state.healthDay=today;state.currentDay=today;
+state.dayStats={date:today,metrics:[],totals:[],solar_six_hours:{
+    key:"solar_intensity",en:"Solar intensity",de:"Solarintensität",unit:"%",color:"#e5aa66",
+    points:[[0,0],[1,0]],measured:{sample_count:2,mean:0,minimum:0,maximum:0,latest:0},xmax:21600,ticks:[[0,"08:00"],[21600,"14:00"]]
+}};
+state.healthRows=listModel;
+state.contentRows=app.buildRows();
+app.reconcileDeviceRows(listModel,state.contentRows);
+const solarRow=listModel.items.find(x=>JSON.parse(x.rowJson).heading==="Solar intensity · last 6 hours (%)");
+assert(solarRow);
+const solarIndex=()=>listModel.items.indexOf(solarRow);
+state.feed.contentY=solarIndex()*40+12;
+state.dayStats.solar_six_hours.ticks=[[0,"08:01"],[21600,"14:01"]];
+state.contentRows=app.buildRows();
+state.feed.moving=true; edits=[];app.syncHealthRows();assert.strictEqual(edits.length,0);
+state.feed.moving=false;app.syncHealthRows();
+assert(listModel.items.includes(solarRow));
+assert.strictEqual(state.feed.contentY,solarIndex()*40+12);
+assert(JSON.parse(solarRow.rowJson).value.ticks[1][1]==="14:01");
+assert.deepStrictEqual(listModel.items.map(x=>x.rowKey),state.contentRows.map(x=>x.key));
+console.log("Health chart stable-row refresh and viewport anchor regression passed");
+
+// Search the actual Settings cards in the same display order, preserve actions.
+state.page=3;state.selected=null;state.healthDay="";state.de=false;
+let settings=app.buildRows();
+let filtered=app.filterSearchRows(settings,"  DARK  ");
+assert.deepStrictEqual(filtered.map(x=>x.heading),["PREFERENCES","Appearance"]);
+assert.strictEqual(filtered[1].action,"dark");
+assert.strictEqual(filtered[1].value,!state.dark);
+assert.deepStrictEqual(app.filterSearchRows(settings,"   "),settings);
+assert(app.filterSearchRows(settings,"impossible-keyword-xyz")[0].heading==="No matching results");
+state.de=true;
+settings=app.buildRows();
+assert(app.filterSearchRows(settings,"EINSTELLUNGEN").some(x=>x.heading==="Sprache"));
+assert.strictEqual(app.filterSearchRows(settings,"nichtvorhanden")[0].heading,"Keine passenden Ergebnisse");
+assert.strictEqual(app.searchText("Geräte · Straße"),"gerate · strasse");
+state.de=false;
+
+// Search live device settings and status rather than just headings.
+state.page=2;
+state.live={id:"usb-watch",model:"Instinct 2S Solar",transport:"mass",code:"ready",stable:true,helper_build:"0.52.5"};
+state.info.usb_pending=false;
+state.info.last={finished:1,group:"watch",recovery_scan:true,added:1,skipped:2,failed:1,catalog_folder_count:2,file_catalog:[
+    {folder:"Garmin/Activity/Archive",total:4,activity_added:1,activity_known:2,failed:1},
+    {folder:"Garmin/Monitor",total:8,activity_added:0,activity_known:0,failed:0}
+]};
+state.diagnosticExpanded={};
+const deviceSearchRows=app.buildRows();
+const catalog=deviceSearchRows.find(x=>x.heading==="Full USB recovery scan");
+assert(catalog && catalog.searchDetails && !catalog.body.includes("Garmin/Activity/Archive"));
+filtered=app.filterSearchRows(deviceSearchRows,"WATCHES usb Activity/Archive");
+const catalogMatch=filtered.find(x=>x.key===catalog.key);
+assert(catalogMatch && catalogMatch.body.includes("Garmin/Activity/Archive"));
+assert(!catalogMatch.body.includes("Garmin/Monitor"));
+assert.strictEqual(catalogMatch.action,"diagnostic_expand");
+assert.strictEqual(catalogMatch.value,catalog.value);
+assert(!catalogMatch.searchDetails);
+assert(filtered.some(x=>x.heading==="WATCHES"));
+assert(filtered.some(x=>x.heading==="LAST COMPLETED IMPORT"));
+assert(!filtered.some(x=>x.heading==="SCALES"));
+app.act(catalogMatch);
+filtered=app.filterSearchRows(app.buildRows(),"WATCHES usb Activity/Archive");
+assert(filtered.find(x=>x.key===catalog.key).body.includes("Garmin/Monitor"));
+const syncResult=app.filterSearchRows(app.buildRows(),"WATCHES sync now").find(x=>x.action==="sync");
+assert(syncResult && syncResult.value==="usb-watch");
+app.act(syncResult);
+assert.deepStrictEqual(calls.at(-1).slice(0,2),["mobile.change",["sync","usb-watch"]]);
+assert(app.filterSearchRows(app.buildRows(),"USB").some(x=>x.heading==="Garmin USB" || x.heading==="Instinct 2S Solar"));
+const blank=app.filterSearchRows(deviceSearchRows,"");
+assert.deepStrictEqual(blank.map(x=>x.key),deviceSearchRows.map(x=>x.key));
+assert(!blank.some(x=>x.searchDetails));
+// Keep current filter when live status changes; no match is a safe, inert row.
+state.live={code:"offline"};
+filtered=app.filterSearchRows(app.buildRows(),"sync now");
+assert(!filtered.some(x=>x.action==="sync"));
+let missing=app.filterSearchRows(app.buildRows(),"no-such-card-123");
+assert.strictEqual(missing.length,1);assert.strictEqual(missing[0].action,"");
+assert.strictEqual(missing[0].key,"search-no-results");
+
+// Independent search fields, clear action and no query outside supported tabs.
+Object.assign(state,{deviceSearch:"",settingsSearch:"",archiveSearch:""});
+Object.defineProperty(state,"searchVisible",{get(){return [2,3,10].includes(this.page)}});
+Object.defineProperty(state,"activeSearch",{get(){return this.page===2?this.deviceSearch:this.page===3?this.settingsSearch:this.page===10?this.archiveSearch:""}});
+const deferred=[];
+state.Qt.callLater=fn=>deferred.push(fn);
+state.feed.cancelFlick=()=>{};
+state.feed.positionViewAtBeginning=()=>{};
+state.page=2;app.setSearchQuery("solar");assert.strictEqual(state.deviceSearch,"solar");
+state.page=3;app.setSearchQuery("language");assert.strictEqual(state.settingsSearch,"language");
+state.page=10;app.setSearchQuery("FIT");assert.strictEqual(state.archiveSearch,"FIT");
+state.page=2;assert.strictEqual(state.activeSearch,"solar");app.setSearchQuery("");assert.strictEqual(state.deviceSearch,"");
+state.page=4;app.setSearchQuery("ignored");assert.strictEqual(state.activeSearch,"");assert.strictEqual(state.settingsSearch,"language");
+// Raw FIT fields cannot be discovered by searching until explicitly enabled.
+state.page=10;state.archiveSelected={id:"sample",file_type:44,category:"metrics",bytes:447};
+state.archiveResult={file_type:44,category:"metrics",bytes:447,messages:[{id:241,count:1}],raw:[{message:241,fields:[[0,42]]}]};
+state.archiveRaw=false;
+assert(app.filterSearchRows(app.buildRows(),"#0: 42").every(x=>x.heading==="No matching results"));
+state.archiveRaw=true;
+assert(app.filterSearchRows(app.buildRows(),"#0: 42").some(x=>x.heading==="Message 241"));
+// The actual search bar is a fixed sibling of the list, not a list header.
+assert(raw.indexOf("id: searchBar")<raw.indexOf("id: feed"));
+assert(raw.includes("parent.height-140*u-searchBar.height"));
+assert(raw.includes("onTextEdited:win.setSearchQuery(text)"));
+console.log("Fixed search: settings, live status, category context, collapsed diagnostics, valid actions, clear, German and raw privacy passed");

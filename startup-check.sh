@@ -17,6 +17,13 @@ for service in openexpress-mtp.service openexpress-ble.service openexpress-repor
     printf '%s: ' "$service"
     systemctl --user is-active "$service" || true
 done
+# Show the actual registered Click version. A fallback is not proof of registration.
+if manifest=$(click info openexpress.private 2>/dev/null) && 
+    printf '%s' "$manifest" | python3 -c 'import json,sys; print("Registered Click:",json.load(sys.stdin)["version"])'; then
+    :
+else
+    echo "Registered Click: not reported for this user; inspecting installed files separately."
+fi
 # Prefer installed Click or use the known release sources as a local comparator.
 appdir="$(click pkgdir openexpress.private 2>/dev/null || true)"
 if [ ! -f "$appdir/mobile.py" ]; then appdir=/opt/click.ubuntu.com/openexpress.private/current; fi

@@ -1,4 +1,66 @@
-# openExpress for Ubuntu Touch · 0.52.1
+# openExpress for Ubuntu Touch · 0.52.5
+
+# 0.52.5 · User-session Click installation and verification
+
+- Both phone and ADB installers target the logged-in user instead of all users.
+  Resolve and test the existing D-Bus session; pass just its address and runtime
+  directory through sudo, without starting a replacement D-Bus daemon.
+- Verify the packaged Click SHA-256 and manifest before privilege escalation;
+  verify the registered version and app directory before updating helpers.
+  If registration is missing, retry registration for this package and user only.
+  Nonzero install/registration failures stop the upgrade.
+- The development Click is still unsigned: signature warnings remain expected.
+  An integrity checksum is not a trusted signature. Unresolved system D-Bus
+  and AppArmor cleanup warnings remain visible; no security policy, cache,
+  system package or activity data is removed or bypassed by the installer.
+- 0.52.4 hardware feedback: the app launched with the correct version and
+  all three helper services active; Python import and mobile.state passed.
+  Click list did not return the application. The 0.52.5 phone installation
+  needs physical verification. Existing Health/Calendar and search fixes retained.
+
+# 0.52.4 · Fixed search for Settings and device status
+
+- A search field stays above the scrolling list on Settings, Devices and
+  the FIT archive. It filters live cards by titles, descriptions, section
+  and device-group names. Case and German diacritics are accepted.
+- Search also finds collapsed diagnostic details and displays matching lines;
+  the original card can still be opened for full details. Search does not
+  reveal raw FIT values unless raw preview was explicitly enabled.
+- Per-tab queries are retained until cleared; opening a FIT file clears its
+  list search. Matching items keep their original group headings and actions.
+  No results shows an actionable instruction to change or clear the query.
+- Existing Calendar and Health date refresh, Bluetooth sync and data handling
+  retained. Phone keyboard and scrolling behavior require hardware testing.
+
+# 0.52.3 · Health tab date and chart refresh
+
+- Health overview and daily detail now follow the local date at midnight
+  and after Ubuntu Touch resumes. Calendar retains the 0.52.2 rollover fix.
+- Today's daily view recomputes cached charts on resume and once per minute
+  while in the foreground, so the rolling six-hour chart advances even
+  without new FIT files. Skip overlapping requests and active scroll gestures.
+  Keep stable health rows to preserve the visible position.
+- A manual Refresh health data action scans the local inbox; the Today
+  action returns from a historical day. Snapshot, statistics and measurement
+  editors are not automatically changed by the rollover.
+- Hardware feedback (0.52.1, 2027-01-01): 180 solar references selected,
+  178 known, 2 newly imported, zero failures or remaining references.
+  Phone chart showed zero-only readings; native watch display remained
+  unchanged. The native watch display is not controlled by this refresh.
+  Solar import and watch protocol behavior are unchanged.
+
+# 0.52.2 · Automatic calendar date rollover
+
+- On a change of the phone's local calendar date, automatically select today
+  and update the calendar month/year heading, grid, date summary and date-specific
+  actions. This includes midnight, month/year rollover, and resuming after sleep.
+- Historical selections remain available until the next local date change; the
+  Today button continues to work. A rollover does not change an open measurement
+  draft, health detail or statistics page. Background scans cannot restore the old
+  calendar date.
+- Tested via the calendar JavaScript regressions and Qt 5 syntax check; physical
+  Ubuntu Touch overnight testing remains pending. No changes to Garmin sync or
+  stored recordings.
 
 [All development builds](builds/README.md) · [0.52.1 complete ZIP](builds/0.52.1/openExpress-UT-0.52.1.zip) · [Click package](builds/0.52.1/openexpress.private_0.52.1_all.click) · [SHA-256](builds/0.52.1/SHA256SUMS) · [Hardware tests](HARDWARE-TEST-0.52.1.md).
 
@@ -296,7 +358,7 @@ Back up the private inbox and database, disconnect the watch, and close the old 
 bash install-phone.sh
 ```
 
-This invokes `sudo click install --all-users --allow-unauthenticated ./openexpress.private_0.50.1_all.click` for the unsigned application, then installs the USB, Bluetooth and report export helper services as the normal user. Do not use sudo for the whole script or for install-helper.sh. The unsigned-package warning is expected for this private build; install only the release you trust. No root-filesystem remount, system APT install, or system package upgrade is performed. When a library is missing, the dependency installer needs an internet connection to retrieve authenticated Ubuntu Noble packages using an isolated APT configuration. See [dependency notes](DEPENDENCIES.md).
+This verifies the Click checksum and manifest, checks the active user D-Bus session, installs for that user and verifies the registered version before installing USB, Bluetooth and report helpers. Run the script as the normal user, not sudo. The signature warning is expected for an unsigned development package; install only builds you trust. No root-filesystem remount, system APT install, security-policy modification or system package upgrade is performed. When a library is missing, the dependency installer needs an internet connection to retrieve authenticated Ubuntu Noble packages using an isolated APT configuration. See [dependency notes](DEPENDENCIES.md) and [installation troubleshooting](INSTALLATION.md).
 
 **From an Ubuntu PC:** connect one unlocked Ubuntu Touch phone in developer mode and run
 
@@ -305,12 +367,12 @@ adb devices
 bash install-adb.sh
 ```
 
-The ADB installer uses pkcon if available, or interactive sudo click on newer systems. Do not run this ADB installer from the phone's terminal. The package ID remains openexpress.private, and the installer does not erase the inbox. Both installation scripts accept `--offline` to skip new network downloads; existing working system or local dependencies are reused.
+The ADB installer stages the complete package, validates its checksum and uses the same user-session Click installer as the phone. Do not run this ADB installer from the phone's terminal. The package ID remains openexpress.private, and the installer does not erase the inbox. Both installation scripts accept `--offline` to skip new network downloads; existing working system or local dependencies are reused.
 
 **Viewer only** – if an old helper is installed, disable both helpers first using the removal commands below. Installing the Click alone does not upgrade or stop existing helpers. On the phone, install just the app using
 
 ```bash
-sudo click install --all-users --allow-unauthenticated ./openexpress.private_0.50.1_all.click
+bash install-click.sh ./openexpress.private_0.52.5_all.click
 mkdir -p ~/.local/share/openexpress.private/inbox
 cp sample.fit ~/.local/share/openexpress.private/inbox/
 ```

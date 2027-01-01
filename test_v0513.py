@@ -81,7 +81,7 @@ class Recovery(unittest.TestCase):
         self.assertIn('rows',result)
         with oecommon.database() as db:
             d=diagnostics.snapshot(db)
-        self.assertEqual(d['app_version'],'0.52.1')
+        self.assertEqual(d['app_version'],'0.52.5')
         self.assertNotIn('notification_update_events',d['bluetooth_companion'])
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -10,6 +10,17 @@ MainView {
     readonly property real u: units.gu(1)/8
     property int page: 0
     property string filterName: ""
+    property string deviceSearch: ""
+    property string settingsSearch: ""
+    property string archiveSearch: ""
+    readonly property bool searchVisible: page===2 || page===3 || page===10
+    readonly property string activeSearch: page===2?deviceSearch:page===3?settingsSearch:page===10?archiveSearch:""
+    onPageChanged: {
+        if(searchInput && searchInput.activeFocus) {
+            searchInput.focus=false
+            Qt.inputMethod.hide()
+        }
+    }
     property var dataSet: ({rows:[],snapshots:[],wellness_days:[],wellness_count:0,calendar_days:{},week:[0,0,0],issues:[],notes:[]})
     property var info: ({prefs:{}, live:{code:"offline"}, trusted:[], last:{}, ble:{code:"helper-offline",devices:[]},ble_last:{},free:0})
     property var live: info.live
@@ -45,6 +56,7 @@ MainView {
     property string healthDay: ""
     property string healthMode: "daily"
     property var dayStats: ({})
+    property bool dayPending: false
     property string periodMode: "week"
     property string periodAnchor: currentDay
     property int periodOrigin: 0
@@ -67,9 +79,13 @@ MainView {
     property var tabs: [t("Home","Start"),t("Activities","Aktivitäten"),t("Devices","Geräte"),t("Settings","Optionen"),t("Health","Gesundheit"),t("Calendar","Kalender")]
     property var sportFilters: activityFilters()
     onDeChanged: filterName=""
-    property var contentRows: buildRows()
+    property var contentRows: filterSearchRows(buildRows(), searchVisible?activeSearch:"")
     ListModel { id: deviceRows }
-    onContentRowsChanged: if(page===2) Qt.callLater(syncDeviceRows)
+    ListModel { id: healthRows }
+    onContentRowsChanged: {
+        if(page===2) Qt.callLater(syncDeviceRows)
+        else if(dailyHealthVisible()) Qt.callLater(syncHealthRows)
+    }
     function t(en,ger) { return de ? ger : en }
     function present(x) { return x!==null && x!==undefined }
     function distance(m) { return (m/(imperial?1609.344:1000)).toFixed(2)+(imperial?" mi":" km") }
@@ -324,6 +340,26 @@ MainView {
         return text
     }
     function localDay() { return Qt.formatDate(new Date(),"yyyy-MM-dd") }
+    // A user selection breaks the binding of calendarDay to currentDay.
+    // On a real local-date change, reset both to today, once (not every poll).
+    function refreshCurrentDay() {
+        var day=localDay()
+        if(day===currentDay) return
+        currentDay=day
+        calendarDay=day
+        // The daily Health detail follows the same rollover as Calendar.
+        // Leave snapshots, statistics and measurement editors alone.
+        if(dailyHealthVisible()) loadDay(day,false)
+    }
+    function dailyHealthVisible() {
+        return page===4 && healthMode==="daily" && !!healthDay && !selected
+    }
+    function refreshVisibleHealth() {
+        // Recompute the rolling six-hour plot from the cached observations.
+        // No watch sync, FIT rescan or overlapping request is initiated here.
+        if(ready && !busy && !dayPending && dailyHealthVisible() && healthDay===currentDay && !feed.moving)
+            loadDay(healthDay,false)
+    }
     function fitDate(stamp) {
         return stamp?Qt.formatDateTime(new Date(stamp*1000),"dd.MM.yyyy · HH:mm"):t("Unknown date","Unbekanntes Datum")
     }
@@ -340,12 +376,19 @@ MainView {
         return Math.floor(n/60)+" h "+("0"+n%60).slice(-2)+" min"
     }
     function loadDay(day,scroll) {
+        var changed=day!==healthDay
         page=4; healthMode="daily"; selected=null; healthDay=day
-        if(fromCalendar) calendarDay=day
-        if(scroll!==false) { dayStats={loading:true}; feed.positionViewAtBeginning() }
+        // A background data refresh must not restore yesterday after midnight.
+        if(fromCalendar && scroll!==false) calendarDay=day
+        if(scroll!==false || changed) dayStats={loading:true}
+        if(scroll!==false) feed.positionViewAtBeginning()
         var token=++dayRequest
+        dayPending=true
         py.call("mobile.daily_health",[day],function(result) {
-            if(page===4 && healthMode==="daily" && healthDay===day && dayRequest===token) dayStats=result
+            if(dayRequest!==token) return
+            dayPending=false
+            if(page===4 && healthMode==="daily" && healthDay===day && JSON.stringify(dayStats)!==JSON.stringify(result))
+                dayStats=result
         })
     }
     function loadPeriod(mode,anchor,scroll) {
@@ -678,6 +721,67 @@ MainView {
         text+="\n"+t("Recorded range (systolic / diastolic)","Erfasste Spanne (systolisch / diastolisch)")+" "+scaleValue(z.min_systolic)+"–"+scaleValue(z.max_systolic)+" / "+scaleValue(z.min_diastolic)+"–"+scaleValue(z.max_diastolic)+" mmHg"
         return text
     }
+    function searchText(value) {
+        var str=String(value===undefined || value===null?"":value).toLowerCase()
+        // QT 5 engines support the German replacements even if normalize is absent.
+        if(typeof str.normalize==="function") str=str.normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+        return str.replace(/ä/g,"a").replace(/ö/g,"o").replace(/ü/g,"u").replace(/ß/g,"ss")
+    }
+    function searchMatches(value,terms) {
+        var hay=searchText(value)
+        return terms.every(function(term){return hay.indexOf(term)!==-1})
+    }
+    function filterSearchRows(rows,query) {
+        var needle=searchText(query).trim()
+        // Hidden detail metadata is used for searching, not passed to list delegates.
+        function view(row,excerpt) {
+            if(!row.searchDetails) return row
+            var copy=Object.assign({},row)
+            delete copy.searchDetails
+            if(excerpt && excerpt.length) copy.body+=(copy.body?"\n":"")+excerpt.join("\n")
+            return copy
+        }
+        if(!needle) return rows.map(function(row){return view(row)})
+        var terms=needle.split(/\s+/), keep={}, previews={}, group=-1, section=-1
+        for(var i=0;i<rows.length;i++) {
+            var row=rows[i]
+            if(row.kind==="group") {group=i; section=-1; continue}
+            if(row.kind==="section") {section=i; continue}
+            var context=(group>=0?rows[group].heading+" ":"")+(section>=0?rows[section].heading+" ":"")
+            var shown=context+row.heading+" "+row.body
+            var details=row.searchDetails||[]
+            var visibleMatch=searchMatches(shown,terms)
+            if(!visibleMatch && !searchMatches(shown+" "+details.join(" "),terms)) continue
+            keep[i]=true
+            if(group>=0) keep[group]=true
+            if(section>=0) keep[section]=true
+            if(!visibleMatch) {
+                // Show excerpts of already available collapsed diagnostics. Tapping the
+                // original card still expands the complete detail; raw FIT remains opt-in.
+                var missing=terms.filter(function(term){return !searchMatches(shown,[term])})
+                previews[i]=details.filter(function(line){
+                    return missing.some(function(term){return searchMatches(line,[term])})
+                })
+            }
+        }
+        var result=[]
+        for(i=0;i<rows.length;i++) if(keep[i]) result.push(view(rows[i],previews[i]))
+        if(!result.length) result.push({key:"search-no-results",heading:t("No matching results","Keine passenden Ergebnisse"),body:t("Try another keyword or clear the search.","Anderen Suchbegriff eingeben oder Suche löschen."),action:"",kind:""})
+        return result
+    }
+    function setSearchQuery(value) {
+        if(!searchVisible || value===activeSearch) return
+        if(page===2) deviceSearch=value
+        else if(page===3) settingsSearch=value
+        else if(page===10) archiveSearch=value
+        feed.cancelFlick()
+        // The Devices tab uses stable rows; make the new first match visible
+        // after reconciliation rather than restoring the scroll of the old search.
+        Qt.callLater(function(){
+            if(page===2) syncDeviceRows()
+            feed.positionViewAtBeginning()
+        })
+    }
     function deviceGroup(name,group,gps) {
         if(gps || group==="gps") return "gps"
         if(group==="bpm" || group==="scale" || group==="watch") return group
@@ -702,9 +806,15 @@ MainView {
         }
     }
     function syncDeviceRows() {
-        if(page!==2 || feed.moving) return
-        var unchanged=deviceRows.count===contentRows.length
-        if(unchanged) for(var k=0;k<contentRows.length;k++) if(deviceRows.get(k).rowJson!==JSON.stringify(contentRows[k])) {unchanged=false;break}
+        if(page===2) syncStableRows(deviceRows)
+    }
+    function syncHealthRows() {
+        if(dailyHealthVisible()) syncStableRows(healthRows)
+    }
+    function syncStableRows(model) {
+        if(feed.moving) return
+        var unchanged=model.count===contentRows.length
+        if(unchanged) for(var k=0;k<contentRows.length;k++) if(model.get(k).rowJson!==JSON.stringify(contentRows[k])) {unchanged=false;break}
         if(unchanged) return
         var oldY=feed.contentY, atTop=oldY<=feed.originY+1, anchor="", offset=0
         var wanted={}
@@ -716,9 +826,9 @@ MainView {
                 if(item && item.entry && wanted[item.entry.key]) {anchor=item.entry.key;offset=oldY-item.y;break}
             }
         }
-        reconcileDeviceRows(deviceRows,contentRows)
+        reconcileDeviceRows(model,contentRows)
         if(anchor && !atTop) {
-            for(var i=0;i<deviceRows.count;i++) if(deviceRows.get(i).rowKey===anchor) {
+            for(var i=0;i<model.count;i++) if(model.get(i).rowKey===anchor) {
                 feed.forceLayout()
                 feed.positionViewAtIndex(i,ListView.Beginning)
                 // PositionViewAtIndex may clamp near the bottom; use the actual
@@ -731,10 +841,10 @@ MainView {
         }
     }
     function buildRows() {
-        var list=[], d=dataSet, l=live, a=stats, i, r, scope="", keys={}
+        var list=[], d=dataSet, l=live, a=stats, i, r, scope=dailyHealthVisible()?healthDay:"", keys={}
         function add(title,body,action,value,kind,stableKey) {
             var row={heading:title,body:body||"",action:action||"",value:value,kind:kind||""}
-            if(page===2) {
+            if(page===2 || dailyHealthVisible()) {
                 var base=scope+"|"+(stableKey || (action?action+"|"+JSON.stringify(value):title))
                 var occurrence=keys[base]||0
                 keys[base]=occurrence+1
@@ -755,6 +865,7 @@ MainView {
         function detailCard(title,summaryText,lines,key) {
             var expanded=!!diagnosticExpanded[key]
             add(title,summaryText+(expanded&&lines.length?"\n"+lines.join("\n"):""),lines.length?"diagnostic_expand":"",key,"",key)
+            if(!expanded && lines.length) list[list.length-1].searchDetails=lines
         }
         function findings(result,key) {
             var rows=result.issues||[], archived=result.archived_candidates||[]
@@ -1104,7 +1215,9 @@ MainView {
                 add(fromCalendar?t("Back to calendar","Zurück zum Kalender"):t("All health days","Alle Gesundheitstage"),"",fromCalendar?"calendar":"health")
                 add(dateText(healthDay),t("Daily health · on this phone","Tageswerte · auf diesem Gerät"),"","","hero")
                 add(t("Previous day","Vorheriger Tag"),dateText(shiftDay(healthDay,-1)),"open_daily",shiftDay(healthDay,-1))
-                if(healthDay<localDay()) add(t("Next day","Nächster Tag"),dateText(shiftDay(healthDay,1)),"open_daily",shiftDay(healthDay,1))
+                if(healthDay<currentDay) add(t("Next day","Nächster Tag"),dateText(shiftDay(healthDay,1)),"open_daily",shiftDay(healthDay,1))
+                if(healthDay!==currentDay) add(t("Today","Heute"),dateText(currentDay),"open_daily",currentDay)
+                add(t("Refresh health data","Gesundheitsdaten aktualisieren"),t("Read locally imported recordings","Lokal importierte Aufzeichnungen lesen"),"scan")
                 add(t("Enter / edit measurements","Messwerte erfassen / bearbeiten"),t("Blood pressure, pulse, weight","Blutdruck, Puls, Gewicht"),"manual_open",healthDay)
                 if(!h.loading && !h.error && h.date) pdfControls("day",healthDay)
                 if(h.loading) add(t("Reading…","Lese…"))
@@ -1184,8 +1297,8 @@ MainView {
                 var dates=scaleHealthDates()
                 add(t("Daily health","Tagesgesundheit"),t("Local history · no cloud upload","Lokaler Verlauf · kein Cloud-Upload"),"","","hero")
                 add(t("Statistics","Statistik"),t("Weekly, monthly and yearly trends","Wochen-, Monats- und Jahresverlauf"),"statistics",currentDay)
-                add(t("Today","Heute"),dateText(localDay()),"open_daily",localDay())
-                add(t("Manual measurements","Manuelle Messwerte"),t("Enter blood pressure, pulse and weight","Blutdruck, Puls und Gewicht erfassen"),"manual_open",localDay())
+                add(t("Today","Heute"),dateText(currentDay),"open_daily",currentDay)
+                add(t("Manual measurements","Manuelle Messwerte"),t("Enter blood pressure, pulse and weight","Blutdruck, Puls und Gewicht erfassen"),"manual_open",currentDay)
                 add(t("Blood pressure","Blutdruck"),t("Garmin Index BPM · local readings","Garmin Index BPM · lokale Messwerte"),"bpm")
                 add(t("Scale measurements","Waagenmesswerte"),t("Garmin Index / Index S2 · local file import","Garmin Index / Index S2 · lokaler Dateiimport"),"scale")
                 add("Health Snapshots",snapshots.length+" "+t("recordings","Aufzeichnungen"),"snapshots")
@@ -1193,7 +1306,7 @@ MainView {
                 if(!dates.length) add(t("No daily health files yet","Noch keine Tagesgesundheitsdaten"),t("Sync your watch via Bluetooth or USB. Only data made available by the watch can be displayed.","Uhr per Bluetooth oder USB synchronisieren. Nur von der Uhr bereitgestellte Daten sind verfügbar."),"devices")
                 else {
                     section(t("RECORDED DAYS","AUFGEZEICHNETE TAGE"))
-                    for(i=0;i<dates.length;i++) if(dates[i]!==localDay()) {
+                    for(i=0;i<dates.length;i++) if(dates[i]!==currentDay) {
                         var dayRecord=(d.calendar_days||{})[dates[i]]||{}
                         var tags=[]
                         if(dayRecord.scale) tags.push(dayRecord.scale+" "+t("scale measurements","Waagenmessungen"))
@@ -1318,7 +1431,7 @@ MainView {
             } else {
                 add(t("Back to devices","Zurück zu Geräten"),"","devices")
                 add(t("Scale measurements","Waagenmesswerte"),"Garmin Index / Index S2","","","hero")
-                add(t("Manual measurements","Manuelle Messwerte"),t("Enter weight","Gewicht erfassen"),"manual_open",localDay())
+                add(t("Manual measurements","Manuelle Messwerte"),t("Enter weight","Gewicht erfassen"),"manual_open",currentDay)
                 add(t("Direct Wi-Fi sync unavailable","Direkter WLAN-Sync nicht verfügbar"),t("The scale sends Wi-Fi measurements to Garmin Connect. No verified local protocol is available; openExpress does not connect to Garmin servers.","Die Waage sendet WLAN-Messwerte an Garmin Connect. Kein verifiziertes lokales Protokoll; openExpress verbindet sich nicht mit Garmin-Servern."))
                 add(t("Import existing files","Vorhandene Dateien importieren"),t("Copy an English Garmin Connect Weight CSV (explicit kg/lb units) or a weight FIT file to the private Scale folder. No upload by this app.","Englische Garmin-Connect-Gewichts-CSV (mit kg/lb) oder Gewichts-FIT-Datei in den privaten Ordner Scale kopieren. Kein Upload durch diese App.")+"\n~/.local/share/openexpress.private/inbox/Scale/")
                 add(t("Refresh scale files","Waagendateien aktualisieren"),"","scale")
@@ -1361,7 +1474,7 @@ MainView {
             } else {
                 add(t("Back to devices","Zurück zu Geräten"),"","devices")
                 add("Garmin Index BPM",t("Local blood pressure history","Lokaler Blutdruckverlauf"),"","","hero")
-                add(t("Manual measurements","Manuelle Messwerte"),t("Enter blood pressure or pulse","Blutdruck oder Puls erfassen"),"manual_open",localDay())
+                add(t("Manual measurements","Manuelle Messwerte"),t("Enter blood pressure or pulse","Blutdruck oder Puls erfassen"),"manual_open",currentDay)
                 add(t("Bluetooth · experimental","Bluetooth · experimentell"),t("If the paired monitor exposes compatible Garmin file transfer, use Bluetooth sync under Devices. Physical hardware support is unverified. No direct Wi-Fi synchronization.","Bei kompatibler Garmin-Dateiübertragung des gekoppelten Messgeräts Bluetooth-Sync unter Geräte verwenden. Hardware nicht verifiziert. Kein direkter WLAN-Sync."),"devices")
                 add(t("Import existing files","Vorhandene Dateien importieren"),t("Copy an English Garmin Connect Blood Pressure CSV or a blood pressure FIT file into the private folder. No cloud upload by this app.","Englische Garmin-Connect-Blutdruck-CSV oder Blutdruck-FIT-Datei in den privaten Ordner kopieren. Kein Cloud-Upload durch diese App.")+"\n~/.local/share/openexpress.private/inbox/BloodPressure/")
                 add(t("Refresh blood pressure files","Blutdruckdateien aktualisieren"),"","bpm")
@@ -1388,7 +1501,7 @@ MainView {
                 add(t("Back to health","Zurück zu Gesundheit"),"","health")
                 add(dateText(manualDay),t("Manual measurements · private","Manuelle Messwerte · privat"),"","","hero")
                 add(t("Previous day","Vorheriger Tag"),dateText(shiftDay(manualDay,-1)),"manual_open",shiftDay(manualDay,-1))
-                if(manualDay<localDay()) add(t("Next day","Nächster Tag"),dateText(shiftDay(manualDay,1)),"manual_open",shiftDay(manualDay,1))
+                if(manualDay<currentDay) add(t("Next day","Nächster Tag"),dateText(shiftDay(manualDay,1)),"manual_open",shiftDay(manualDay,1))
                 add(t("Enter blood pressure","Blutdruck erfassen"),t("Systolic, diastolic, optional pulse","Systolisch, diastolisch, optional Puls"),"manual_new","bpm")
                 add(t("Enter pulse","Puls erfassen"),t("Standalone measurement · bpm","Separate Messung · bpm"),"manual_new","pulse")
                 add(t("Enter weight","Gewicht erfassen"),"kg","manual_new","scale")
@@ -1521,8 +1634,8 @@ MainView {
                     var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
                     add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
                 }
-                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.52.1") {
-                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.52.1 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.52.1-ZIP ausführen, nicht nur Click installieren."))
+                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.52.5") {
+                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.52.5 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.52.5-ZIP ausführen, nicht nur Click installieren."))
                 }
                 else if(!gpBusy && !info.usb_pending) {
                     add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
@@ -2015,7 +2128,7 @@ MainView {
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
             diagnosticControls()
-            add("openExpress   /   0.52.1",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            add("openExpress   /   0.52.5",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
@@ -2024,7 +2137,8 @@ MainView {
         page=index
         selected=null
         fromCalendar=false
-        healthDay=""; healthMode="daily"; dayRequest++
+        healthDay=""; healthMode="daily"; dayRequest++; dayPending=false
+        if(index===4 || index===5) refreshCurrentDay()
         feed.positionViewAtBeginning()
     }
     function uniqueText(r) {
@@ -2037,8 +2151,8 @@ MainView {
         var k=r.action
         if(k==="diagnostics_export") exportDiagnostics()
         else if(k==="diagnostic_expand") { var next=Object.assign({},diagnosticExpanded); next[r.value]=!next[r.value]; diagnosticExpanded=next }
-        else if(k==="fit_archive") { archiveSelected=null; archiveResult={}; archiveRaw=false; archiveRequest++; go(10) }
-        else if(k==="fit_archive_open") openArchive(r.value)
+        else if(k==="fit_archive") { archiveSearch=""; archiveSelected=null; archiveResult={}; archiveRaw=false; archiveRequest++; go(10) }
+        else if(k==="fit_archive_open") { archiveSearch=""; openArchive(r.value) }
         else if(k==="fit_raw") archiveRaw=!archiveRaw
         else if(k==="gpx_ble_discover") sendGpxBle("discover", "")
         else if(k==="gpx_ble_discover_tracks") sendGpxBle("discover-tracks", "")
@@ -2122,14 +2236,30 @@ MainView {
             }
         })
     }
-    Timer { interval: (win.info.gpx_ble && (win.info.gpx_ble.mode==="discover" || win.info.gpx_ble.mode==="discover-tracks") && win.info.gpx_ble.code==="running")?1500:4000; running: win.ready && Qt.application.state===Qt.ApplicationActive; repeat: true; onTriggered: { win.currentDay=win.localDay(); win.poll() } }
+    Timer { interval: (win.info.gpx_ble && (win.info.gpx_ble.mode==="discover" || win.info.gpx_ble.mode==="discover-tracks") && win.info.gpx_ble.code==="running")?1500:4000; running: Qt.application.state===Qt.ApplicationActive; repeat: true; onTriggered: { win.refreshCurrentDay(); win.poll() } }
+    // Keep the time-based chart moving even if the watch sends no new files.
+    Timer {
+        interval: 60000; repeat: true
+        running: win.ready && Qt.application.state===Qt.ApplicationActive && win.dailyHealthVisible() && win.healthDay===win.currentDay
+        onTriggered: win.refreshVisibleHealth()
+    }
+    // Mobile apps may be suspended across midnight, so catch up on resume.
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if(Qt.application.state===Qt.ApplicationActive) {
+                win.refreshCurrentDay()
+                win.refreshVisibleHealth()
+            }
+        }
+    }
     Python {
         id: py
         Component.onCompleted: {
             addImportPath(Qt.resolvedUrl("."))
             importModule("mobile",function(){win.ready=true;win.poll()})
         }
-        onError: { if(win.diagnosticRequesting) {win.diagnosticRequesting=false;win.diagnosticFeedback={code:"error",error:"generate"}}; win.gpxRequesting=false; win.gpxBleRequesting=false; if(win.pdfRequesting) {win.pdfRequesting=false;win.pdfFeedback={code:"error",error:"generate"}}; win.errorText=traceback; win.busy=false; win.polling=false; if(win.page===9) {win.manualBusy=false;win.manualError=win.manualErrorMessage("");if(!win.manualDraft) win.manualData={error:true}}; if(win.page===6) win.periodData={error:true}; if(win.page===7 || win.page===8) {win.scaleSources={};win.scaleResult={error:true}} }
+        onError: { if(win.diagnosticRequesting) {win.diagnosticRequesting=false;win.diagnosticFeedback={code:"error",error:"generate"}}; win.gpxRequesting=false; win.gpxBleRequesting=false; if(win.pdfRequesting) {win.pdfRequesting=false;win.pdfFeedback={code:"error",error:"generate"}}; win.errorText=traceback; win.busy=false; win.polling=false; win.dayPending=false; if(win.page===9) {win.manualBusy=false;win.manualError=win.manualErrorMessage("");if(!win.manualDraft) win.manualData={error:true}}; if(win.page===6) win.periodData={error:true}; if(win.page===7 || win.page===8) {win.scaleSources={};win.scaleResult={error:true}} }
     }
     Rectangle {
         anchors.fill: parent
@@ -2139,21 +2269,81 @@ MainView {
             Item {
                 width: parent.width; height: 74*u
                 Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):page===10?t("FIT archive","FIT-Archiv"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.52.1"; color:accent; font.pixelSize:13*u }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.52.5"; color:accent; font.pixelSize:13*u }
+            }
+            Item {
+                id: searchBar
+                width:parent.width
+                visible:win.searchVisible
+                height:visible?56*u:0
+                Rectangle {
+                    id: searchBox
+                    x:15*u; width:parent.width-30*u; height:45*u
+                    radius:10*u; color:win.panel
+                    border.width:searchInput.activeFocus?2*u:1*u
+                    border.color:searchInput.activeFocus?win.accent:win.muted
+                    Item {
+                        x:12*u; width:20*u; height:20*u
+                        anchors.verticalCenter:parent.verticalCenter
+                        Rectangle {
+                            x:0; y:0; width:13*u; height:13*u; radius:width/2
+                            color:"transparent"; border.width:1.6*u; border.color:win.muted
+                        }
+                        Rectangle {
+                            x:11*u; y:11*u; width:8*u; height:1.8*u; radius:height/2
+                            color:win.muted; rotation:45; transformOrigin:Item.Left
+                        }
+                    }
+                    TextInput {
+                        id:searchInput
+                        x:39*u; width:Math.max(1,parent.width-87*u); height:parent.height
+                        text:win.activeSearch
+                        color:win.ink; font.pixelSize:16*u; clip:true
+                        selectionColor:win.accent; selectedTextColor:win.bg
+                        verticalAlignment:TextInput.AlignVCenter
+                        selectByMouse:true; maximumLength:160
+                        inputMethodHints:Qt.ImhNoPredictiveText
+                        property string fieldLabel:win.page===3?win.t("Search settings","Einstellungen suchen"):win.page===10?win.t("Search FIT archive","FIT-Archiv durchsuchen"):win.t("Search devices and status","Geräte und Status suchen")
+                        Accessible.name:fieldLabel
+                        onTextEdited:win.setSearchQuery(text)
+                        onAccepted:{ focus=false; Qt.inputMethod.hide() }
+                        Keys.onEscapePressed:{ win.setSearchQuery(""); focus=false; Qt.inputMethod.hide() }
+                        Text {
+                            anchors.fill:parent
+                            visible:!searchInput.text.length
+                            text:searchInput.fieldLabel+"…"
+                            color:win.muted; font.pixelSize:16*u
+                            verticalAlignment:Text.AlignVCenter
+                            elide:Text.ElideRight
+                        }
+                    }
+                    Item {
+                        id: searchClear
+                        width:45*u; height:parent.height; anchors.right:parent.right
+                        visible:searchInput.text.length>0
+                        Accessible.role:Accessible.Button
+                        Accessible.name:win.t("Clear search","Suche löschen")
+                        Text { anchors.centerIn:parent; text:"×"; font.pixelSize:25*u; color:win.accent }
+                        MouseArea { anchors.fill:parent; onClicked:win.setSearchQuery("") }
+                    }
+                }
             }
             ListView {
                 id: feed
                 width: parent.width
                 visible: !(win.page===9 && win.manualDraft)
-                height: visible ? parent.height-140*u : 0
+                height: visible ? Math.max(0,parent.height-140*u-searchBar.height) : 0
                 clip:true
                 spacing:9*u
-                model: win.page===2 ? deviceRows : win.contentRows
-                onMovementEnded: if(win.page===2) win.syncDeviceRows()
+                model: win.page===2 ? deviceRows : win.dailyHealthVisible() ? healthRows : win.contentRows
+                onMovementEnded: {
+                    if(win.page===2) win.syncDeviceRows()
+                    else if(win.dailyHealthVisible()) win.syncHealthRows()
+                }
                 footer: Item {width:1;height:14*u}
                 delegate: Rectangle {
                     id: card
-                    property var entry: win.page===2 ? JSON.parse((typeof rowJson!=="undefined" && rowJson)||"{}") : (typeof modelData!=="undefined" ? modelData : {})
+                    property var entry: (win.page===2 || win.dailyHealthVisible()) ? JSON.parse((typeof rowJson!=="undefined" && rowJson)||"{}") : (typeof modelData!=="undefined" ? modelData : {})
                     property bool small: entry.kind==="section" || entry.kind==="group"
                     x:15*u
                     width: feed.width-30*u
@@ -2289,7 +2479,10 @@ MainView {
                         }
                     }
                     Text { visible:!!entry.action; text:"›"; color:accent; font.pixelSize:24*u; anchors.right:parent.right; anchors.rightMargin:14*u; anchors.verticalCenter:parent.verticalCenter }
-                    MouseArea { id:tap; anchors.fill:parent; enabled:!!card.entry.action && win.ready; onClicked:win.act(card.entry) }
+                    MouseArea { id:tap; anchors.fill:parent; enabled:!!card.entry.action && win.ready; onClicked:{
+                        if(searchInput.activeFocus) { searchInput.focus=false; Qt.inputMethod.hide() }
+                        win.act(card.entry)
+                    } }
                 }
             }
             Loader {

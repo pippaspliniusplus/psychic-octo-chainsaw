@@ -26,22 +26,23 @@ console.log("Calendar month math passed (leap years, DST-independent dates and y
 const main=fs.readFileSync("app/Main.qml","utf8");
 const functions=main.slice(main.indexOf("    function t("),main.indexOf("    Timer {"));
 const day="2026-01-02", other="2026-01-03";
+let clockDay=day;
 const act=(id,day)=>({id,day,stamp:1767315600,title:id,name_en:"Walking",name_de:"Gehen",metres:1000,seconds:60,up:0});
 const a=act("A",day), b=act("B",other);
 const snapshot={id:"HSA",day,stamp:1767315600,metrics:[],seconds:120};
 const requests=[];
 const state={
-    page:5,calendarDay:day,fromCalendar:false,selected:null,stats:{},dayStats:{},dayRequest:0,
+    page:5,currentDay:day,calendarDay:day,fromCalendar:false,selected:null,stats:{},dayStats:{},dayRequest:0,dayPending:false,
     healthDay:"",healthMode:"daily",de:false,imperial:false,dark:true,errorText:"",
     dataSet:{rows:[a,b],snapshots:[snapshot],calendar_days:{
         [day]:{activities:1,snapshots:1,wellness:true},[other]:{activities:1,snapshots:0,wellness:false}
     },week:[0,0,0],wellness_days:[day],issues:[],notes:[]},
     info:{},pdfRequesting:false,pdfFeedback:{},live:{},bluetooth:{},filterName:"",sportFilters:[""],tabs:["Home","Activities","Devices","Settings","Health","Calendar"],
     feed:{positionViewAtBeginning(){}},
-    Qt:{formatDate(){return day},formatDateTime(){return day}},
+    Qt:{formatDate(){return clockDay},formatDateTime(){return day}},
     py:{call(name,args,cb){requests.push([name,args]);cb({metrics:[],sleep:[],resting:{},hrv_status:{}})}}
 };
-const app=new Function("state","with(state){"+functions+"\nreturn {buildRows,act,go,loadDay};}")(state);
+const app=new Function("state","with(state){"+functions+"\nreturn {buildRows,act,go,loadDay,refreshCurrentDay,refreshVisibleHealth};}")(state);
 let rows=app.buildRows();
 assert(rows.some(x=>x.kind==="calendar"));
 assert.deepStrictEqual(rows.filter(x=>x.action==="open").map(x=>x.value.id),["A"]);
@@ -110,3 +111,124 @@ app.go(4);
 assert(app.buildRows().some(x=>x.value==="2026-01-06" && x.action==="open_daily"));
 assert(raw.includes("visible:!!cell.records.bpm"));
 console.log("Blood-pressure-only calendar dates, paired preview and Daily Health navigation passed");
+
+// Local calendar rollover without a data sync or a Today button tap.
+// Match the reported case: December 1 stays selected while the device reaches January 1.
+state.page=5; state.currentDay="2026-12-31"; state.calendarDay="2026-12-01";
+clockDay="2027-01-01";
+state.dataSet.calendar_days[clockDay]={wellness:true};
+app.refreshCurrentDay();
+assert.strictEqual(state.currentDay,clockDay);
+assert.strictEqual(state.calendarDay,clockDay);
+assert.strictEqual(c.monthTitle(state.calendarDay.slice(0,7),false),"January 2027");
+assert.strictEqual(c.monthTitle(state.calendarDay.slice(0,7),true),"Januar 2027");
+rows=app.buildRows();
+assert(rows.some(x=>x.kind==="hero" && x.heading===clockDay));
+assert(rows.some(x=>x.action==="statistics" && x.value===clockDay));
+assert(rows.some(x=>x.action==="manual_open" && x.value===clockDay));
+assert(rows.some(x=>x.action==="open_daily" && x.value===clockDay));
+
+// Repeated checks on the same day do not override browsing old records.
+state.calendarDay="2026-12-17";
+app.refreshCurrentDay();
+assert.strictEqual(state.calendarDay,"2026-12-17");
+
+// Calendar opened after sleep or after skipping several days.
+state.page=0; clockDay="2027-01-05";
+app.go(5);
+assert.strictEqual(state.calendarDay,"2027-01-05");
+assert.strictEqual(state.currentDay,"2027-01-05");
+
+// Regular day, month, leap day, year and local DST date changes.
+for(const [before,after] of [
+    ["2027-01-05","2027-01-06"],
+    ["2027-01-31","2027-02-01"],
+    ["2028-02-28","2028-02-29"],
+    ["2028-02-29","2028-03-01"],
+    ["2027-03-27","2027-03-28"],
+    ["2027-10-30","2027-10-31"]
+]) {
+    state.currentDay=before; state.calendarDay=before; clockDay=after;
+    app.refreshCurrentDay();
+    assert.strictEqual(state.calendarDay,after);
+    assert.strictEqual(state.currentDay,after);
+}
+
+// Daily Health now follows Calendar to the new day; do not change manual drafts.
+state.fromCalendar=true;
+app.loadDay(clockDay);
+const previous=clockDay;
+clockDay="2027-11-01";
+app.refreshCurrentDay();
+assert.strictEqual(state.page,4);
+assert.strictEqual(state.healthDay,clockDay);
+assert.deepStrictEqual(requests.at(-1),["mobile.daily_health",[clockDay]]);
+app.loadDay(clockDay,false); // background scan refresh
+assert.strictEqual(state.calendarDay,clockDay);
+state.page=9;
+state.manualDay=previous;
+state.manualDraft={date:previous,kind:"pulse"};
+clockDay="2027-11-02";
+app.refreshCurrentDay();
+assert.strictEqual(state.page,9);
+assert.strictEqual(state.manualDay,previous);
+assert.strictEqual(state.manualDraft.date,previous);
+assert.strictEqual(state.calendarDay,clockDay);
+
+// The foreground timer and activation event must actually call the same rollover logic.
+assert(main.includes("onTriggered: { win.refreshCurrentDay(); win.poll() }"));
+assert(main.includes("win.refreshCurrentDay()\n                win.refreshVisibleHealth()"));
+console.log("Calendar midnight rollover passed: heading, grid, selected date and actions, resume, DST dates, leap/year boundaries and draft preservation");
+
+// Health overview and detail: use the same local-date state, not a stale JS clock binding.
+state.page=4;state.healthMode="daily";state.healthDay="";state.selected=null;state.fromCalendar=false;
+state.currentDay="2027-12-31";clockDay="2028-01-01";
+app.refreshCurrentDay();
+assert(app.buildRows().some(x=>x.heading==="Today" && x.value==="2028-01-01"));
+assert(app.buildRows().some(x=>x.action==="manual_open" && x.value==="2028-01-01"));
+app.act(app.buildRows().find(x=>x.heading==="Today"));
+assert.strictEqual(state.healthDay,clockDay);
+assert(app.buildRows().some(x=>x.heading==="Refresh health data" && x.action==="scan"));
+state.ready=true;state.busy=false;state.feed.moving=false;
+let count=requests.length;
+app.refreshVisibleHealth();
+assert.strictEqual(requests.length,count+1);
+state.dayPending=true;count=requests.length;
+app.refreshVisibleHealth();
+assert.strictEqual(requests.length,count);
+state.dayPending=false;state.feed.moving=true;
+app.refreshVisibleHealth();
+assert.strictEqual(requests.length,count);
+state.feed.moving=false;
+
+// Historical dates are navigable, do not get replaced by minute ticks.
+app.loadDay("2027-11-15");
+assert(app.buildRows().some(x=>x.heading==="Today" && x.value===clockDay));
+count=requests.length;
+app.refreshVisibleHealth();
+assert.strictEqual(requests.length,count);
+
+// An old asynchronous health reply must not replace the new day.
+const replies=[];
+state.py={call(name,args,callback){replies.push({name,args,callback});}};
+app.loadDay(clockDay);
+clockDay="2028-01-02";
+app.refreshCurrentDay();
+assert.strictEqual(state.healthDay,clockDay);
+assert.strictEqual(state.dayStats.loading,true);
+replies[0].callback({date:"2028-01-01",metrics:[]});
+assert.strictEqual(state.dayStats.loading,true);
+assert.strictEqual(state.dayPending,true);
+replies[1].callback({date:clockDay,metrics:[]});
+assert.strictEqual(state.dayStats.date,clockDay);
+assert.strictEqual(state.dayPending,false);
+
+// Snapshot selection remains untouched at midnight.
+state.healthMode="snapshots";state.selected={id:"HSA"};state.healthDay="";
+clockDay="2028-01-03";count=replies.length;
+app.refreshCurrentDay();
+assert.strictEqual(state.selected.id,"HSA");
+assert.strictEqual(replies.length,count);
+assert(main.includes("onTriggered: win.refreshVisibleHealth()"));
+assert(main.includes("win.dailyHealthVisible() ? healthRows : win.contentRows"));
+console.log("Health rollover, refresh controls, minute refresh guards and stale-reply protection passed");
