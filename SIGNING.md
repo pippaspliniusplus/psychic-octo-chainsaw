@@ -133,7 +133,7 @@ ZIP and public key to the phone and extract into a fresh directory.
 The manual private-namespace method was tested successfully on the phone with
 0.52.8. See [the hardware test](HARDWARE-TEST-0.52.8.md). The integrated
 temporary-trust workflow was then reported successful with 0.52.10 on
-2027-01-01: [hardware test](HARDWARE-TEST-0.52.10.md). First independently pin the public key
+2027-01-01: [hardware test](HARDWARE-TEST-0.52.10.md), and the owner subsequently confirmed on-phone signing and trusted installation with [0.52.11](HARDWARE-TEST-0.52.11.md) the same day. First independently pin the public key
 and verify the complete signed ZIP as in step 3. Extract the verified ZIP in
 a fresh directory; use the **native** phone Terminal, not Libertine.
 

@@ -1,6 +1,6 @@
 # OpenStore candidate test report — 0.52.11
 
-Date: 2027-01-01. Build-host validation, not a physical phone test.
+Date: 2027-01-01. Build-host validation and a subsequent owner-reported physical phone installation. The detailed owner report is [HARDWARE-TEST-0.52.11.md](HARDWARE-TEST-0.52.11.md).
 
 | Test | Result |
 |---|---|
@@ -14,7 +14,7 @@ Date: 2027-01-01. Build-host validation, not a physical phone test.
 | Synthetic demo | Pass, 6 activities, 4 snapshots, 12 calendar days; isolated home |
 | Actual visual demo screenshot capture | Pending on Ubuntu Touch/Lomiri |
 | `review-openstore.sh` | Structural check passed; official `click-review` unavailable (exit 2) |
-| Owner signing and trusted installation | Pending for 0.52.11; successful in 0.52.10 hardware test |
+| Owner signing and trusted installation | Pass — owner confirmed on physical Ubuntu Touch phone; individual startup outputs not supplied |
 | OpenStore manual reviewer and upload | Pending |
 | Clean store installation, optional helper setup on phone | Pending |
 

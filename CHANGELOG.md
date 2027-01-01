@@ -5,7 +5,7 @@
 - `install-store-helpers.sh` explicitly prompts the user and verifies the registered Click metadata and application source against the matching, separately signature-verified complete release before installing services. It never reinstalls the Click or changes system trust.
 - Add [OpenStore submission guide](OPENSTORE.md), [privacy notice](PRIVACY.md), [backup and migration plan](MIGRATION.md), and [synthetic screenshot capture](SCREENSHOTS.md). The demo fixture runs in a fresh temporary home and never uses personal FIT data. Official review and actual device screenshots remain pending.
 - Add automated local packaging/preflight, demo and backup tests. `review-openstore.sh` runs the official `click-review` when installed; unavailable tooling is a visible failure, not approval.
-- 0.52.10 trusted installation and keyboard fix remain confirmed by the owner; 0.52.11 device testing and owner signing are pending. No new Garmin protocol changes.
+- 0.52.10 trusted installation and keyboard fix remain confirmed by the owner. On 2027-01-01, the owner confirmed signing and trusted installation of 0.52.11 on the phone: [hardware test](HARDWARE-TEST-0.52.11.md). Individual startup/service/feature tests and OpenStore review remain pending. No new Garmin protocol changes.
 
 # 0.52.10 · Dismiss search keyboard on rotation
 

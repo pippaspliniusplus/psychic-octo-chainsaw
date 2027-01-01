@@ -64,3 +64,5 @@ were absent. The [0.52.7 device diagnostic](HARDWARE-TEST-0.52.7.md) passed both
 ## OpenStore-installed Click (candidate)
 
 See [OPENSTORE.md](OPENSTORE.md). If the store approves this distribution design, install the Click through OpenStore, verify the independently signed complete release ZIP, extract it, then run `bash install-store-helpers.sh --offline` as the normal user. The matching installed Click is checked before any services change; no Click reinstall or trust enrollment occurs. Use `bash startup-check.sh` afterward. The separate helper design is not yet approved or tested on a store-installed phone.
+
+**0.52.11 hardware follow-up:** the owner confirmed successful on-device signing and trusted installation on 2027-01-01; [hardware test](HARDWARE-TEST-0.52.11.md). Individual startup outputs, earlier system-hook warnings, clean store installation and the separate store-helper installation remain unverified.

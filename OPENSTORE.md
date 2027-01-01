@@ -1,8 +1,6 @@
 # OpenStore submission — 0.52.11 review candidate
 
-**Status: signing-ready, not OpenStore-approved.** The GitHub build is unsigned;
-the owner signs it directly on their Ubuntu Touch phone. 0.52.10 was tested on
-physical hardware; 0.52.11 has not yet been installed or reviewed by the store. See [candidate test report](OPENSTORE-TEST-0.52.11.md).
+**Status: owner-signed and trusted installation confirmed on a physical phone; not OpenStore-approved.** The downloadable GitHub build remains unsigned and signing-ready. The owner confirmed successful on-device signing and trusted installation of 0.52.11 on 2027-01-01; see [hardware test](HARDWARE-TEST-0.52.11.md) and [candidate test report](OPENSTORE-TEST-0.52.11.md). Official review, actual screenshots and clean store installation remain pending.
 
 ## Developer listing
 
@@ -47,6 +45,8 @@ use a store viewer listing to conceal or bypass review of the helpers.
 > independent GPL-3.0-or-later local Garmin activity and health viewer for
 > Ubuntu Touch 24.04. Source and build instructions:
 > https://github.com/pippaspliniusplus/psychic-octo-chainsaw
+> The owner has successfully signed and performed a trusted installation of this
+> version on a physical Ubuntu Touch device. See HARDWARE-TEST-0.52.11.md.
 > The Click has an ordinary confined AppArmor policy with no additional policy
 > groups. Optional systemd user services installed separately by the user
 > provide USB/MTP, experimental BLE, GPX, PDF export and opt-in companion
@@ -75,7 +75,7 @@ The store's own review remains authoritative. See [Clickable review docs](https:
 
 ## On-device submission after reviewer guidance
 
-1. Follow [SIGNING.md](SIGNING.md) to sign the 0.52.11 ZIP in the existing
+1. The owner has signed the 0.52.11 release; for subsequent signing follow [SIGNING.md](SIGNING.md) to sign the ZIP in the existing
    `noble-2` Libertine container. Keep the private key on the phone.
 2. Verify the signed ZIP and package hashes against the independently recorded
    full key fingerprint. If OpenStore requests a different signing flow, use
