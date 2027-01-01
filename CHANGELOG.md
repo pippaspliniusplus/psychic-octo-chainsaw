@@ -1,3 +1,12 @@
+# 0.52.11 · OpenStore review candidate
+
+- Retain `openexpress.private` and the existing private data directory; public project maintainer identity and support through GitHub Issues (noreply address is not a support mailbox).
+- Keep the Click confined with unchanged empty policy groups. Optional USB/MTP, experimental Bluetooth and report helpers remain separate user services; the OpenStore path requires administrator review, not a confinement workaround.
+- `install-store-helpers.sh` explicitly prompts the user and verifies the registered Click metadata and application source against the matching, separately signature-verified complete release before installing services. It never reinstalls the Click or changes system trust.
+- Add [OpenStore submission guide](OPENSTORE.md), [privacy notice](PRIVACY.md), [backup and migration plan](MIGRATION.md), and [synthetic screenshot capture](SCREENSHOTS.md). The demo fixture runs in a fresh temporary home and never uses personal FIT data. Official review and actual device screenshots remain pending.
+- Add automated local packaging/preflight, demo and backup tests. `review-openstore.sh` runs the official `click-review` when installed; unavailable tooling is a visible failure, not approval.
+- 0.52.10 trusted installation and keyboard fix remain confirmed by the owner; 0.52.11 device testing and owner signing are pending. No new Garmin protocol changes.
+
 # 0.52.10 · Dismiss search keyboard on rotation
 
 - Fix the reported search-field focus/keyboard lifecycle: tapping an empty

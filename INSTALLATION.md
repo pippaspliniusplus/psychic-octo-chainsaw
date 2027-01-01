@@ -1,4 +1,4 @@
-# Installation and verification (0.52.10)
+# Installation and verification (0.52.11)
 
 For the owner-signed complete release, first verify its detached ZIP signature
 and enroll the independently confirmed public release key on Ubuntu Touch.
@@ -47,7 +47,7 @@ and `click pkgdir`. A package-specific registration retry is used if necessary.
 Only then are helper services updated. Close the previous app before upgrading.
 Keep the existing data and back up the private inbox/database before upgrades.
 
-Expected: registration for version 0.52.10 and all three services active.
+Expected: registration for version 0.52.11 and all three services active.
 If user D-Bus is unavailable, the installer stops before making changes.
 Open the Terminal from the logged-in Lomiri session and retry. Do not start a
 second D-Bus session, install dbus-launch, or remount the root filesystem.
@@ -60,3 +60,7 @@ and startup on 2027-01-01. The former D-Bus and stale AppArmor-cache warnings
 were absent. The [0.52.7 device diagnostic](HARDWARE-TEST-0.52.7.md) passed both independent and native package verification using direct GnuPG signing. The [0.52.8 physical installation](HARDWARE-TEST-0.52.8.md) passed native temporary trust, package registration and startup, with user-bus and stale AppArmor cache cleanup warnings. The integrated temporary-trust workflow was reported successful with [0.52.10](HARDWARE-TEST-0.52.10.md) on 2027-01-01; no separate system-hook diagnostic log was provided for that follow-up.
 
 0.52.10 retains the same temporary-trust installation procedure; this release fixes search keyboard lifecycle on rotation. See [SEARCH-KEYBOARD.md](SEARCH-KEYBOARD.md).
+
+## OpenStore-installed Click (candidate)
+
+See [OPENSTORE.md](OPENSTORE.md). If the store approves this distribution design, install the Click through OpenStore, verify the independently signed complete release ZIP, extract it, then run `bash install-store-helpers.sh --offline` as the normal user. The matching installed Click is checked before any services change; no Click reinstall or trust enrollment occurs. Use `bash startup-check.sh` afterward. The separate helper design is not yet approved or tested on a store-installed phone.

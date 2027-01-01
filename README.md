@@ -1,4 +1,13 @@
-# openExpress for Ubuntu Touch · 0.52.10
+# openExpress for Ubuntu Touch · 0.52.11
+
+# 0.52.11 · OpenStore review candidate
+
+- Retain `openexpress.private` and the existing private data directory; public project maintainer identity and support through GitHub Issues (noreply address is not a support mailbox).
+- Keep the Click confined with unchanged empty policy groups. Optional USB/MTP, experimental Bluetooth and report helpers remain separate user services; the OpenStore path requires administrator review, not a confinement workaround.
+- `install-store-helpers.sh` explicitly prompts the user and verifies the registered Click metadata and application source against the matching, separately signature-verified complete release before installing services. It never reinstalls the Click or changes system trust.
+- Add [OpenStore submission guide](OPENSTORE.md), [privacy notice](PRIVACY.md), [backup and migration plan](MIGRATION.md), and [synthetic screenshot capture](SCREENSHOTS.md). The demo fixture runs in a fresh temporary home and never uses personal FIT data. Official review and actual device screenshots remain pending. See [candidate tests](OPENSTORE-TEST-0.52.11.md).
+- Add automated local packaging/preflight, demo and backup tests. `review-openstore.sh` runs the official `click-review` when installed; unavailable tooling is a visible failure, not approval.
+- 0.52.10 trusted installation and keyboard fix remain confirmed by the owner; 0.52.11 device testing and owner signing are pending. No new Garmin protocol changes.
 
 # 0.52.10 · Dismiss search keyboard on rotation
 
@@ -463,7 +472,7 @@ The ADB installer stages the complete package, validates its checksum and uses t
 **Viewer only** – if an old helper is installed, disable both helpers first using the removal commands below. Installing the Click alone does not upgrade or stop existing helpers. On the phone, install just the app using
 
 ```bash
-bash install-click.sh ./openexpress.private_0.52.10_all.click
+bash install-click.sh ./openexpress.private_0.52.11_all.click
 mkdir -p ~/.local/share/openexpress.private/inbox
 cp sample.fit ~/.local/share/openexpress.private/inbox/
 ```
@@ -619,7 +628,7 @@ The helper needs Python 3.10+ with SQLite, a user systemd session, USB host mode
 
 The importer checks bus and address or an unambiguous Garmin mount with matching serial. Multiple connected Garmin devices block import. A three-minute inactivity watchdog restarts stalled trusted imports after a delay. A completed file is the smallest checkpoint. Resume by reconnecting or choosing Sync now. Unchanged files with stable device and timestamp metadata can be skipped. Verify all files forces re-reading if a file changed without a size or timestamp change. Devices missing timestamps may require a full read. Rejected files are counted, with names for the first 100 in the last import. Keep 80 MiB plus space for the activities available.
 
-All data stays local. FIT files may contain GPS and health data. Copies, summary cache, device identifiers, preferences and recent import history live in ~/.local/share/openexpress.private/. Files are not encrypted by the app. Removing the helper does not remove this data. Removing an imported file lets a subsequent sync import it again. The helper does not modify the watch.
+No automatic cloud upload. FIT files may contain GPS and health data; enabled companion features can forward selected data to the paired watch, and users can explicitly export/share files. See [PRIVACY.md](PRIVACY.md). Copies, summary cache, device identifiers, preferences and recent import history live in ~/.local/share/openexpress.private/. Files are not encrypted by the app. Removing the helper does not remove this data. Removing an imported file lets a subsequent sync import it again. The helper does not modify the watch.
 
 ### USB Mass Storage devices (class 08)
 

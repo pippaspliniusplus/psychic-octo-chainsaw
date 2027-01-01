@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=openExpress
+Name=openExpress UT
 Type=Application
 Exec=qmlscene Main.qml
 Icon=icon.svg

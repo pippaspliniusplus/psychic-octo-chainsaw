@@ -1653,6 +1653,7 @@ MainView {
                 if((d.archive_count||0)>(d.archive||[]).length)add(t("List limited to 300 files","Liste auf 300 Dateien begrenzt"))
             }
         } else if(page===2) {
+            add(t("Optional device services","Optionale Gerätedienste"),t("The Click alone is a local viewer. For USB, Bluetooth and PDF export, use the matching verified release ZIP and install-store-helpers.sh. See the project documentation; no services are installed automatically.","Das Click-Paket ist ein lokaler Betrachter. Für USB, Bluetooth und PDF-Export das passende verifizierte Release-ZIP und install-store-helpers.sh verwenden. Siehe Projektdokumentation; Dienste werden nicht automatisch installiert."))
             diagnosticControls()
             if(d.archive_count) add(t("Additional FIT data","Zusätzliche FIT-Daten"),d.archive_count+" "+t("local archived files","lokal archivierte Dateien"),"fit_archive")
             var gp=info.gpx||{}, gpBusy=gpxRequesting || gp.code==="queued" || gp.code==="running"
@@ -1684,8 +1685,8 @@ MainView {
                     var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
                     add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
                 }
-                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.52.10") {
-                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.52.10 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.52.10-ZIP ausführen, nicht nur Click installieren."))
+                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.52.11") {
+                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-store-helpers.sh from the verified complete 0.52.11 ZIP after installing the matching Click.","install-store-helpers.sh aus dem verifizierten vollständigen 0.52.11-ZIP nach Installation des passenden Click ausführen."))
                 }
                 else if(!gpBusy && !info.usb_pending) {
                     add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
@@ -2178,7 +2179,8 @@ MainView {
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
             diagnosticControls()
-            add("openExpress   /   0.52.10",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            add(t("Installation & privacy","Installation & Datenschutz"),t("Local data; optional companion features may use the network. Support and setup: github.com/pippaspliniusplus/psychic-octo-chainsaw", "Lokale Daten; optionale Begleitfunktionen können das Netzwerk nutzen. Hilfe und Einrichtung: github.com/pippaspliniusplus/psychic-octo-chainsaw"))
+            add("openExpress   /   0.52.11",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
@@ -2333,7 +2335,7 @@ MainView {
             Item {
                 width: parent.width; height: 74*u
                 Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):page===10?t("FIT archive","FIT-Archiv"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.52.10"; color:accent; font.pixelSize:13*u }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.52.11"; color:accent; font.pixelSize:13*u }
             }
             Item {
                 id: searchBar

@@ -59,10 +59,10 @@ elif cmd=='click':
     if args[:2]==['framework','list']: print('ubuntu-touch-24.04-1.x')
     elif args[0]=='info':
         if args[1]=='openexpress.private' and not (root/'registered').exists(): sys.exit(1)
-        print(json.dumps({'name':'openexpress.private','version':(root/'registered').read_text() if args[1]=='openexpress.private' else '0.52.10'}))
+        print(json.dumps({'name':'openexpress.private','version':(root/'registered').read_text() if args[1]=='openexpress.private' else '0.52.11'}))
     elif args[0]=='install':
         if os.environ.get('MOCK_INSTALL_FAIL'): sys.exit(12)
-        if not os.environ.get('MOCK_REGISTER_FIX'): (root/'registered').write_text('0.52.10')
+        if not os.environ.get('MOCK_REGISTER_FIX'): (root/'registered').write_text('0.52.11')
         if os.environ.get('MOCK_WARN'):
             print('Unable to connect to user bus: dbus-launch')
             print("ERROR: Error removing '/var/cache/apparmor/click_openexpress.private_openexpress_0.52.1'")
@@ -83,7 +83,7 @@ class Installer(unittest.TestCase):
             f=self.bin/cmd;f.write_text(MOCK.replace('#!/usr/bin/env python3','#!'+sys.executable,1));f.chmod(0o755)
         installed=self.root/'installed';installed.mkdir()
         for name in ('Main.qml','mobile.py'): (installed/name).touch()
-        self.pkg=self.root/'openexpress.private_0.52.10_all.click';self.write_click()
+        self.pkg=self.root/'openexpress.private_0.52.11_all.click';self.write_click()
         self.pub=self.root/'public.gpg';self.pub.write_bytes(b'public fixture')
         self.fpr='0123456789ABCDEF0123456789ABCDEF01234567'
         self.env=dict(os.environ,PATH=str(self.bin)+':'+os.environ['PATH'],MOCK_DIR=str(self.root),DBUS_SESSION_BUS_ADDRESS='unix:path=/mock/bus',XDG_RUNTIME_DIR='/mock/runtime')
@@ -114,7 +114,7 @@ class Installer(unittest.TestCase):
     def test_registration_repair_and_original_warnings(self):
         r,calls=self.run_install(MOCK_REGISTER_FIX='1',MOCK_WARN='1')
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
-        self.assertIn(['click','register','--user=phablet','openexpress.private','0.52.10'],calls)
+        self.assertIn(['click','register','--user=phablet','openexpress.private','0.52.11'],calls)
         self.assertIn('Error removing',r.stdout)
         self.assertIn('No cache or policy was deleted',r.stderr)
         self.assertIn('System user-bus hook still reported',r.stderr)

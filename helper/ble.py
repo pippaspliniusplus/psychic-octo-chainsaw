@@ -27,7 +27,7 @@ from xmldevice import capability_summary
 
 INBOX=DATA/'inbox'
 BUSY=set(gpx.BLE_BUSY)
-HELPER_BUILD="0.52.10"
+HELPER_BUILD="0.52.11"
 AUTO_PERIOD=15*60
 RECENT_WELLNESS=3*24*60*60
 
