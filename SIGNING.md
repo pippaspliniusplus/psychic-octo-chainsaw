@@ -1,4 +1,4 @@
-# Trusted package signing — 0.52.9
+# Trusted package signing — 0.52.10
 
 This version **introduces a signing workflow**, not a pre-trusted release
 certificate. The GitHub development ZIP is unsigned until the maintainer signs
@@ -35,7 +35,7 @@ unsigned bundle.
 
 ```bash
 python3 package-signing.py sign-release \
-  ../openExpress-UT-0.52.9.zip YOUR_FULL_FINGERPRINT ../signed-0.52.9
+  ../openExpress-UT-0.52.10.zip YOUR_FULL_FINGERPRINT ../signed-0.52.10
 ```
 
 The signing tool creates a binary detached GnuPG signature over
@@ -83,7 +83,7 @@ bash sign-phone.sh noble-2 YOUR_FULL_FINGERPRINT
 
 Replace the example container ID with the actual container. The wrapper enters
 it for signing, reuses the selected full fingerprint, and creates the signed
-output in `~/Downloads/signed-0.52.9` only after embedded, native and ZIP verification.
+output in `~/Downloads/signed-0.52.10` only after embedded, native and ZIP verification.
 It does not export the private key, modify the system trust store or bypass
 verification. A missing host TLS preload library in the container is already
 ignored by the dynamic loader; the wrapper removes only that absent entry
@@ -101,8 +101,8 @@ Inside the container, with the original ZIP and extracted source in Downloads:
 ```bash
 export GPG_TTY=$(tty)
 cd ~/Downloads
-python3 oe-signing-work/openExpress-UT-0.52.9/package-signing.py \
-  sign-release openExpress-UT-0.52.9.zip YOUR_FULL_FINGERPRINT signed-0.52.9
+python3 oe-signing-work/openExpress-UT-0.52.10/package-signing.py \
+  sign-release openExpress-UT-0.52.10.zip YOUR_FULL_FINGERPRINT signed-0.52.10
 ```
 
 Only unset LD_PRELOAD if it is exactly the missing host TLS padding library;
@@ -118,7 +118,7 @@ one you recorded independently, then verify the entire ZIP on your trusted PC:
 ```bash
 gpg --show-keys --with-fingerprint openexpress-release-key.gpg
 gpgv --keyring "$PWD/openexpress-release-key.gpg" \
-  openExpress-UT-0.52.9.zip.asc openExpress-UT-0.52.9.zip
+  openExpress-UT-0.52.10.zip.asc openExpress-UT-0.52.10.zip
 ```
 
 If the fingerprint is different, the key is expired/revoked, or signature
@@ -187,7 +187,7 @@ This enrollment is not equivalent to OpenStore endorsement.
 To verify native trust and then install:
 
 ```bash
-debsig-verify ./openexpress.private_0.52.9_all.click
+debsig-verify ./openexpress.private_0.52.10_all.click
 bash install-phone.sh --offline
 bash startup-check.sh
 ```
@@ -200,7 +200,7 @@ fails verification. Permanent trust enrollment has not been device-tested. Tempo
 
 ### Development builds only
 
-If you intentionally choose to install the unsigned 0.52.9 development
+If you intentionally choose to install the unsigned 0.52.10 development
 bundle, compare its public checksums and review the source first:
 
 ```bash

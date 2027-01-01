@@ -1,4 +1,24 @@
-# openExpress for Ubuntu Touch · 0.52.9
+# openExpress for Ubuntu Touch · 0.52.10
+
+# 0.52.10 · Dismiss search keyboard on rotation
+
+- Fix the reported search-field focus/keyboard lifecycle: tapping an empty
+  Settings, Devices/status or FIT archive search field and turning the phone
+  could leave the on-screen keyboard visible after rotation.
+- Subscribe to Qt Screen orientation changes and use view-width changes as a
+  fallback. Release the search field to a non-text focus target and request
+  keyboard hide immediately, then once more after the rotation settles.
+  A newly focused search cancels the delayed request. On resume, finish a
+  pending dismissal; do not hide an unrelated page's keyboard.
+- Keep the sticky search bar, entered text, matching results and per-page
+  search queries unchanged. Height-only keyboard layout changes do not
+  dismiss the keyboard. Existing Enter, Escape, page navigation and action
+  handling share the same focus cleanup.
+- Add a [search keyboard regression and phone test checklist](SEARCH-KEYBOARD.md).
+  The Qt syntax parser and mock lifecycle tests pass; actual Lomiri keyboard
+  behavior during hardware rotation still needs a device retest.
+- No changes to Garmin sync, watch configuration, health data or the
+  temporary-trust signing/install protocol.
 
 # 0.52.9 · Trusted installation on a read-only phone
 
@@ -442,7 +462,7 @@ The ADB installer stages the complete package, validates its checksum and uses t
 **Viewer only** – if an old helper is installed, disable both helpers first using the removal commands below. Installing the Click alone does not upgrade or stop existing helpers. On the phone, install just the app using
 
 ```bash
-bash install-click.sh ./openexpress.private_0.52.9_all.click
+bash install-click.sh ./openexpress.private_0.52.10_all.click
 mkdir -p ~/.local/share/openexpress.private/inbox
 cp sample.fit ~/.local/share/openexpress.private/inbox/
 ```

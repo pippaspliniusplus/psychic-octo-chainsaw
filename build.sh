@@ -59,7 +59,7 @@ python3 -B test_manual.py
 python3 -B test_reports.py
 python3 -B test_gpx.py
 python3 -B test_gpx_ble.py
-if command -v node >/dev/null 2>&1; then node test_calendar.js; node test_insights.js; fi
+if command -v node >/dev/null 2>&1; then node test_calendar.js; node test_insights.js; node test_search_keyboard.js; fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/control"
@@ -84,7 +84,7 @@ PY
 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$tmp/control" -czf "$tmp/control.tar.gz" .
 echo 2.0 > "$tmp/debian-binary"
 echo 0.4 > "$tmp/_click-binary"
-out="$PWD/openexpress.private_0.52.9_all.click"
+out="$PWD/openexpress.private_0.52.10_all.click"
 (cd "$tmp" && ar rcD package.click debian-binary _click-binary control.tar.gz data.tar.gz && mv package.click "$out")
 # Check the actual finished archive, not just dpkg's permissive extractor.
 python3 -B test_click.py "$out"

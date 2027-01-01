@@ -1,4 +1,5 @@
 import QtQuick 2.12
+import QtQuick.Window 2.12
 import Lomiri.Components 1.3
 import io.thp.pyotherside 1.5
 
@@ -15,12 +16,16 @@ MainView {
     property string archiveSearch: ""
     readonly property bool searchVisible: page===2 || page===3 || page===10
     readonly property string activeSearch: page===2?deviceSearch:page===3?settingsSearch:page===10?archiveSearch:""
-    onPageChanged: {
-        if(searchInput && searchInput.activeFocus) {
-            searchInput.focus=false
-            Qt.inputMethod.hide()
-        }
-    }
+    // Listen to orientation updates even for 180-degree rotations. The width
+    // change also covers shells which resize MainView without a Screen event.
+    Screen.orientationUpdateMask: Qt.PortraitOrientation | Qt.LandscapeOrientation |
+                                  Qt.InvertedPortraitOrientation | Qt.InvertedLandscapeOrientation
+    readonly property int searchScreenOrientation: Screen.orientation
+    property bool searchKeyboardOwned: false
+    property bool searchKeyboardDismissPending: false
+    onSearchScreenOrientationChanged: dismissSearchKeyboard()
+    onWidthChanged: dismissSearchKeyboard()
+    onPageChanged: dismissSearchKeyboard()
     property var dataSet: ({rows:[],snapshots:[],wellness_days:[],wellness_count:0,calendar_days:{},week:[0,0,0],issues:[],notes:[]})
     property var info: ({prefs:{}, live:{code:"offline"}, trusted:[], last:{}, ble:{code:"helper-offline",devices:[]},ble_last:{},free:0})
     property var live: info.live
@@ -87,6 +92,51 @@ MainView {
         else if(dailyHealthVisible()) Qt.callLater(syncHealthRows)
     }
     function t(en,ger) { return de ? ger : en }
+    // Search keyboard lifecycle: never hide an input method owned by another
+    // field. Losing focus can precede the orientation event on Lomiri.
+    function searchFocusChanged(focused) {
+        if(focused) {
+            searchKeyboardOwned=true
+            searchKeyboardDismissPending=false
+            searchKeyboardRetry.stop()
+        } else if(searchKeyboardOwned) {
+            dismissSearchKeyboard()
+        }
+    }
+    function dismissSearchKeyboard() {
+        if(!searchInput || !searchKeyboardRetry) return
+        var hadFocus=searchInput.activeFocus
+        if(!hadFocus && !searchKeyboardOwned) {
+            if(!searchKeyboardDismissPending) return
+            if(!searchVisible) {
+                searchKeyboardDismissPending=false
+                searchKeyboardRetry.stop()
+                return
+            }
+        }
+        // Clear ownership before changing focus: the focus signal can be
+        // emitted synchronously. Keep the query and list filtering untouched.
+        searchKeyboardOwned=false
+        searchKeyboardDismissPending=searchVisible
+        searchInput.focus=false
+        if(hadFocus && searchVisible && searchFocusSink)
+            searchFocusSink.forceActiveFocus()
+        Qt.inputMethod.hide()
+        if(searchKeyboardDismissPending) searchKeyboardRetry.restart()
+        else searchKeyboardRetry.stop()
+    }
+    function finishSearchKeyboardDismissal() {
+        if(!searchKeyboardDismissPending) return
+        if(!searchVisible || searchKeyboardOwned || searchInput.activeFocus) {
+            searchKeyboardDismissPending=false
+            return
+        }
+        // A rotation can briefly deactivate the window; defer the retry until
+        // resume instead of hiding another application's keyboard.
+        if(Qt.application.state!==Qt.ApplicationActive) return
+        Qt.inputMethod.hide()
+        searchKeyboardDismissPending=false
+    }
     function present(x) { return x!==null && x!==undefined }
     function distance(m) { return (m/(imperial?1609.344:1000)).toFixed(2)+(imperial?" mi":" km") }
     function heightText(m) { return Math.round(m*(imperial?3.28084:1))+(imperial?" ft":" m") }
@@ -1634,8 +1684,8 @@ MainView {
                     var stages={detecting:t("Detecting device","Gerät erkennen"),mounting:t("Mounting read-only","Schreibgeschützt einhängen"),opening:t("Opening storage","Speicher öffnen"),listing:t("Listing FIT files","FIT-Dateien auflisten"),copying:t("Copying FIT files","FIT-Dateien kopieren")}
                     add(t("Progress","Fortschritt"),(stages[l.phase]||"")+"   "+(l.count||0)+" / "+(l.total||0))
                 }
-                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.52.9") {
-                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.52.9 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.52.9-ZIP ausführen, nicht nur Click installieren."))
+                else if(!gpBusy && !info.usb_pending && l.helper_build!=="0.52.10") {
+                    add(t("Update USB helper","USB-Dienst aktualisieren"),t("Run install-phone.sh from the complete 0.52.10 ZIP, not the Click alone.","install-phone.sh aus der vollständigen 0.52.10-ZIP ausführen, nicht nur Click installieren."))
                 }
                 else if(!gpBusy && !info.usb_pending) {
                     add(t("Sync now","Jetzt synchronisieren"),"","sync",l.id)
@@ -2128,7 +2178,7 @@ MainView {
             add(info.free+" GiB "+t("free","frei"),"~/.local/share/openexpress.private/inbox/")
             add(message(l.code),t("USB diagnostics","USB-Diagnose"),"devices")
             diagnosticControls()
-            add("openExpress   /   0.52.9",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
+            add("openExpress   /   0.52.10",t("Offline · Preview · GPL-3.0-or-later","Offline · Vorschau · GPL-3.0-or-later"))
         }
         return list
     }
@@ -2243,13 +2293,27 @@ MainView {
         running: win.ready && Qt.application.state===Qt.ApplicationActive && win.dailyHealthVisible() && win.healthDay===win.currentDay
         onTriggered: win.refreshVisibleHealth()
     }
+    // After rotation settles, issue one more hide request in case the old
+    // input surface survived the first one. A new search focus cancels it.
+    Timer {
+        id: searchKeyboardRetry
+        interval: 350
+        repeat: false
+        onTriggered: win.finishSearchKeyboardDismissal()
+    }
+    // A non-text focus target ensures search does not retain keyboard focus.
+    Item { id: searchFocusSink; width:0; height:0; activeFocusOnTab:false }
     // Mobile apps may be suspended across midnight, so catch up on resume.
     Connections {
         target: Qt.application
         function onStateChanged() {
             if(Qt.application.state===Qt.ApplicationActive) {
+                win.finishSearchKeyboardDismissal()
                 win.refreshCurrentDay()
                 win.refreshVisibleHealth()
+            } else if(Qt.application.state===Qt.ApplicationHidden ||
+                      Qt.application.state===Qt.ApplicationSuspended) {
+                win.dismissSearchKeyboard()
             }
         }
     }
@@ -2269,7 +2333,7 @@ MainView {
             Item {
                 width: parent.width; height: 74*u
                 Text { x:18*u; anchors.verticalCenter:parent.verticalCenter; text:page===0?"openExpress":page===6?t("Statistics","Statistik"):page===7?t("Scale","Waage"):page===8?t("Blood pressure","Blutdruck"):page===9?t("Measurements","Messwerte"):page===10?t("FIT archive","FIT-Archiv"):tabs[page]; color:win.ink; font.pixelSize:25*u; font.bold:true }
-                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.52.9"; color:accent; font.pixelSize:13*u }
+                Text { anchors.right:parent.right; anchors.rightMargin:18*u; anchors.verticalCenter:parent.verticalCenter; text:busy?"•••":"0.52.10"; color:accent; font.pixelSize:13*u }
             }
             Item {
                 id: searchBar
@@ -2306,8 +2370,9 @@ MainView {
                         property string fieldLabel:win.page===3?win.t("Search settings","Einstellungen suchen"):win.page===10?win.t("Search FIT archive","FIT-Archiv durchsuchen"):win.t("Search devices and status","Geräte und Status suchen")
                         Accessible.name:fieldLabel
                         onTextEdited:win.setSearchQuery(text)
-                        onAccepted:{ focus=false; Qt.inputMethod.hide() }
-                        Keys.onEscapePressed:{ win.setSearchQuery(""); focus=false; Qt.inputMethod.hide() }
+                        onActiveFocusChanged:win.searchFocusChanged(activeFocus)
+                        onAccepted:win.dismissSearchKeyboard()
+                        Keys.onEscapePressed:{ win.setSearchQuery(""); win.dismissSearchKeyboard() }
                         Text {
                             anchors.fill:parent
                             visible:!searchInput.text.length
@@ -2480,7 +2545,7 @@ MainView {
                     }
                     Text { visible:!!entry.action; text:"›"; color:accent; font.pixelSize:24*u; anchors.right:parent.right; anchors.rightMargin:14*u; anchors.verticalCenter:parent.verticalCenter }
                     MouseArea { id:tap; anchors.fill:parent; enabled:!!card.entry.action && win.ready; onClicked:{
-                        if(searchInput.activeFocus) { searchInput.focus=false; Qt.inputMethod.hide() }
+                        win.dismissSearchKeyboard()
                         win.act(card.entry)
                     } }
                 }
