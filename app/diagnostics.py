@@ -488,7 +488,7 @@ def companion_config_report(db):
     return result
 
 def snapshot(db):
-    return dict(schema=19,app_version='0.52.6',exported_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
+    return dict(schema=19,app_version='0.52.7',exported_utc=dt.datetime.now(dt.timezone.utc).isoformat(),
                 privacy='Structural metadata and bounded protocol event times only; excludes filenames, identifiers, paths, coordinates, credentials, FIT sample times and values, notification titles, text, app IDs and tokens.',
                 usb=report_sync(get(db,'last',{})),bluetooth=report_sync(get(db,'ble_last',{})),
                 usb_live=fields(get(db,'live',{}),STATUS_KEYS+('phase','error_class','errno','exit_code')),

@@ -1,3 +1,21 @@
+# 0.52.7 · Correct native verification policy
+
+- 0.52.6 phone test: Libertine and the owner-controlled signing key worked;
+  the embedded origin signature was generated, but debsig-verify 0.29 returned
+  exit 12 (no applicable policy). The failed release was not published.
+- Generate the current HTTPS policy namespace and consistent long issuer key
+  IDs for Origin, Selection and Verification; use a simple policy name. The
+  public keyring is still restricted to the independently validated full
+  fingerprint. Native verification remains mandatory.
+- Show a verbose native verifier trace, plus detailed debug output on
+  failure. Verify the detached ZIP using gpgv with the same pinned public
+  keyring, without starting an additional GPG agent.
+- Add sign-phone.sh to sign directly from the native phone Terminal through
+  the selected Libertine container, using the existing signing key.
+- No changes to Garmin sync, watch configuration, health data or AppArmor.
+  The development ZIP remains unsigned until the maintainer signs it.
+  See [SIGNING.md](SIGNING.md).
+
 # 0.52.6 · Owner-controlled native Click signing workflow
 
 - Introduces a maintainer-held OpenPGP key workflow using debsigs origin signatures

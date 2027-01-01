@@ -14,6 +14,8 @@ import zipfile
 UNSIGNED = ('debian-binary', '_click-binary', 'control.tar.gz', 'data.tar.gz')
 SIGNED = UNSIGNED + ('_gpgorigin',)
 MAX_ARCHIVE = 128 * 1024 * 1024
+# debsig-verify >= 0.18 uses the HTTPS namespace; Ubuntu Noble ships 0.29.
+DEBSIG_NAMESPACE = 'https://www.debian.org/debsig/1.0/'
 
 
 def fingerprint(value):
@@ -103,15 +105,20 @@ def prepare_trust(key_file, expected, dest):
     policy.mkdir(parents=True)
     keyring.mkdir(parents=True)
     gpg_public(key_file, expected, keyring / 'openexpress.gpg')
+    # The policy uses the long issuer key ID required by debsig-verify. The
+    # referenced keyring contains exactly one public key, already checked above
+    # against the full independently supplied primary fingerprint. The short
+    # policy selector is not a substitute for that cryptographic key pin.
     (policy / 'openexpress.pol').write_text(f'''<?xml version="1.0"?>
-<!DOCTYPE Policy SYSTEM "http://www.debian.org/debsig/1.0/policy.dtd">
-<Policy xmlns="http://www.debian.org/debsig/1.0/">
-  <Origin Name="openExpress UT" id="{keyid}" Description="Owner-controlled release key"/>
+<!DOCTYPE Policy SYSTEM "{DEBSIG_NAMESPACE}policy.dtd">
+<Policy xmlns="{DEBSIG_NAMESPACE}">
+  <!-- Independently verified primary fingerprint: {expected} -->
+  <Origin Name="openExpress-UT" id="{keyid}" Description="Owner-controlled release key"/>
   <Selection>
-    <Required Type="origin" File="openexpress.gpg" id="{expected}"/>
+    <Required Type="origin" File="openexpress.gpg" id="{keyid}"/>
   </Selection>
   <Verification MinOptional="0">
-    <Required Type="origin" File="openexpress.gpg" id="{expected}"/>
+    <Required Type="origin" File="openexpress.gpg" id="{keyid}"/>
   </Verification>
 </Policy>
 ''')
@@ -133,7 +140,7 @@ def sign_release(source, expected, output):
     prefix = f'openExpress-UT-{version}/'
     click_name = f'openexpress.private_{version}_all.click'
     archive_path, checksum_path = prefix + click_name, prefix + 'CLICK-SHA256SUMS'
-    for tool in ('gpg', 'debsigs', 'debsig-verify'):
+    for tool in ('gpg', 'gpgv', 'debsigs', 'debsig-verify'):
         if not shutil.which(tool):
             raise ValueError(f'{tool} is required on the signing computer.')
     keys = run('gpg', '--with-colons', '--list-secret-keys', expected, capture_output=True, text=True)
@@ -162,15 +169,25 @@ def sign_release(source, expected, output):
             click.write_bytes(raw)
             public = stage / 'openexpress-release-key.gpg'
             public.write_bytes(run('gpg', '--export', expected, capture_output=True).stdout)
-            prepare_trust(public, expected, tmp / 'trust')
+            keyid = prepare_trust(public, expected, tmp / 'trust')
             # Force the exact primary signing key, rather than a different signing subkey.
             run('debsigs', '--sign=origin', '--default-key=' + expected + '!', str(click))
             signed = click.read_bytes()
             updated = members(signed)
             if tuple(updated) != SIGNED or any(original[k] != updated[k] for k in UNSIGNED):
                 raise ValueError('The signing utility modified the Click payload or did not add an origin signature.')
-            run('debsig-verify', '--policies-dir', str(tmp / 'trust' / 'policies'),
-                '--keyrings-dir', str(tmp / 'trust' / 'keyrings'), str(click))
+            native_args = ('--policies-dir', str(tmp / 'trust' / 'policies'),
+                           '--keyrings-dir', str(tmp / 'trust' / 'keyrings'), str(click))
+            try:
+                run('debsig-verify', '--verbose', *native_args)
+            except subprocess.CalledProcessError:
+                # The 0.52.6 device error was only an exit code; retain a
+                # detailed policy trace on failure. Never accept a failed check.
+                try:
+                    run('debsig-verify', '--debug', '--verbose', *native_args)
+                except subprocess.CalledProcessError:
+                    pass
+                raise
             # The signed release ZIP authenticates the installer and helper code too.
             archive = stage / source.name
             with zipfile.ZipFile(archive, 'w') as dst:
@@ -181,11 +198,12 @@ def sign_release(source, expected, output):
         signature = stage / (source.name + '.asc')
         run('gpg', '--local-user', expected + '!', '--armor', '--detach-sign',
             '--output', str(signature), str(archive))
-        # Verify the full ZIP using only the exported public key, not another key in the user's keyring.
+        # Verify the full ZIP with only the already pinned public keyring.
+        # gpgv needs no secret-key agent, import or user trust database.
         with tempfile.TemporaryDirectory(prefix='oe-verify-') as home:
-            gpg = ('gpg', '--no-options', '--homedir', home, '--batch')
-            run(*gpg, '--import', str(public))
-            run(*gpg, '--verify', str(signature), str(archive))
+            keyring = tmp / 'trust' / 'keyrings' / keyid / 'openexpress.gpg'
+            run('gpgv', '--homedir', home, '--keyring', str(keyring),
+                str(signature), str(archive))
         (stage / 'SIGNING-FINGERPRINT.txt').write_text(expected + '\n')
         (stage / 'SHA256SUMS').write_bytes(b''.join(
             package_sha(p.read_bytes(), p.name) for p in (archive, click, signature, public)))

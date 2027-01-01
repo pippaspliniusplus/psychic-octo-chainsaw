@@ -1,4 +1,4 @@
-# Installation and verification (0.52.6)
+# Installation and verification (0.52.7)
 
 For the owner-signed complete release, first verify its detached ZIP signature
 and enroll the independently confirmed public release key on Ubuntu Touch.
@@ -30,7 +30,7 @@ and `click pkgdir`. A package-specific registration retry is used if necessary.
 Only then are helper services updated. Close the previous app before upgrading.
 Keep the existing data and back up the private inbox/database before upgrades.
 
-Expected: registration for version 0.52.6 and all three services active.
+Expected: registration for version 0.52.7 and all three services active.
 If user D-Bus is unavailable, the installer stops before making changes.
 Open the Terminal from the logged-in Lomiri session and retry. Do not start a
 second D-Bus session, install dbus-launch, or remount the root filesystem.
@@ -40,5 +40,5 @@ exits nonzero, helpers are not upgraded.
 
 [0.52.5 hardware test](HARDWARE-TEST-0.52.5.md): successful physical installation
 and startup on 2027-01-01. The former D-Bus and stale AppArmor-cache warnings
-were absent. 0.52.6 signing integration and trust enrollment still require a
+were absent. 0.52.7 signing integration and trust enrollment still require a
 device retest.

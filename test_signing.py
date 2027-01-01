@@ -9,6 +9,9 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+import xml.etree.ElementTree as ET
+import os
+import json
 from unittest.mock import patch
 
 spec=importlib.util.spec_from_file_location('package_signing', pathlib.Path('package-signing.py'))
@@ -24,6 +27,23 @@ def archive(parts):
 
 PARTS=[('debian-binary',b'2.0\n'),('_click-binary',b'0.4\n'),
        ('control.tar.gz',b'control'),('data.tar.gz',b'data')]
+
+def assert_policy(test, path, fpr):
+    # Literal expected namespace rather than reading the implementation constant:
+    # Ubuntu Noble debsig-verify 0.29 rejects the obsolete HTTP URI.
+    ns='https://www.debian.org/debsig/1.0/'
+    root=ET.parse(path).getroot()
+    test.assertEqual(root.tag,f'{{{ns}}}Policy')
+    test.assertIn(f'<!DOCTYPE Policy SYSTEM "{ns}policy.dtd">',path.read_text())
+    test.assertIn(fpr,path.read_text())
+    keyid=fpr[-16:]
+    origin=root.find(f'{{{ns}}}Origin')
+    test.assertEqual(origin.attrib['id'],keyid)
+    test.assertEqual(origin.attrib['Name'],'openExpress-UT')
+    for section in ('Selection','Verification'):
+        rule=root.find(f'{{{ns}}}{section}/{{{ns}}}Required')
+        test.assertEqual(rule.attrib,{'Type':'origin','File':'openexpress.gpg','id':keyid})
+    test.assertEqual(root.find(f'{{{ns}}}Verification').attrib['MinOptional'],'0')
 
 class Layout(unittest.TestCase):
     def test_unsigned_layout(self):
@@ -46,13 +66,15 @@ class Workflow(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.base=pathlib.Path(self.temp.name)
-        self.source=self.base/'openExpress-UT-0.52.6.zip'
-        self.prefix='openExpress-UT-0.52.6/'
-        self.click='openexpress.private_0.52.6_all.click'
+        self.source=self.base/'openExpress-UT-0.52.7.zip'
+        self.prefix='openExpress-UT-0.52.7/'
+        self.click='openexpress.private_0.52.7_all.click'
         self.raw=archive(PARTS)
-        self.fpr='A'*40
+        self.fpr='0123456789ABCDEF0123456789ABCDEF01234567'
         self.calls=[]
         self.native_failure=False
+        self.zip_verification_failure=False
+        self.pin_calls=[]
         with zipfile.ZipFile(self.source,'w') as z:
             z.writestr(self.prefix+self.click,self.raw)
             z.writestr(self.prefix+'CLICK-SHA256SUMS',signing.package_sha(self.raw,self.click))
@@ -68,13 +90,27 @@ class Workflow(unittest.TestCase):
             path=pathlib.Path(args[-1])
             path.write_bytes(archive(PARTS+[('_gpgorigin',b'mocked native signature')]))
         elif args[0]=='debsig-verify':
-            if self.native_failure: raise subprocess.CalledProcessError(13,args)
+            # Exercise the actual policy generator, not a mock policy.
+            pol=pathlib.Path(args[args.index('--policies-dir')+1])/self.fpr[-16:]/'openexpress.pol'
+            assert_policy(self,pol,self.fpr)
+            keyring=pathlib.Path(args[args.index('--keyrings-dir')+1])/self.fpr[-16:]/'openexpress.gpg'
+            self.assertEqual(keyring.read_bytes(),b'public fixture')
+            if self.native_failure: raise subprocess.CalledProcessError(12,args)
+        elif args[0]=='gpgv':
+            keyring=pathlib.Path(args[args.index('--keyring')+1])
+            self.assertEqual(keyring.read_bytes(),b'public fixture')
+            self.assertEqual(keyring.parent.name,self.fpr[-16:])
+            if self.zip_verification_failure: raise subprocess.CalledProcessError(1,args)
         elif '--detach-sign' in args:
             pathlib.Path(args[args.index('--output')+1]).write_bytes(b'mocked detached signature')
         return result
+    def fake_public_key(self,key_file,expected,dest):
+        self.pin_calls.append(expected)
+        self.assertEqual(expected,self.fpr)
+        dest.write_bytes(key_file.read_bytes())
     def execute(self):
         with patch.object(signing.shutil,'which',return_value='/mock/tool'), \
-             patch.object(signing,'prepare_trust',return_value=self.fpr[-16:]), \
+             patch.object(signing,'gpg_public',side_effect=self.fake_public_key), \
              patch.object(signing,'run',side_effect=self.fake_run):
             signing.sign_release(self.source,self.fpr,self.base/'signed')
     def test_native_and_zip_verification_required_before_output(self):
@@ -88,16 +124,59 @@ class Workflow(unittest.TestCase):
         self.assertEqual((output/self.click).read_bytes(),signed)
         self.assertIn('--default-key='+self.fpr+'!',next(c for c in self.calls if c[0]=='debsigs'))
         self.assertTrue(any(c[0]=='debsig-verify' for c in self.calls))
-        self.assertTrue(any('--verify' in c for c in self.calls))
+        self.assertTrue(any(c[0]=='gpgv' for c in self.calls))
+        self.assertEqual(self.pin_calls,[self.fpr])
     def test_native_failure_does_not_publish(self):
         self.native_failure=True
         with self.assertRaises(subprocess.CalledProcessError): self.execute()
         self.assertFalse((self.base/'signed').exists())
         self.assertFalse(any('--detach-sign' in c for c in self.calls))
+        self.assertEqual(len([c for c in self.calls if c[0]=='debsig-verify']),2)
+        self.assertTrue(any(c[0]=='debsig-verify' and '--debug' in c for c in self.calls))
+    def test_detached_zip_failure_no_release(self):
+        self.zip_verification_failure=True
+        with self.assertRaises(subprocess.CalledProcessError): self.execute()
+        self.assertFalse((self.base/'signed').exists())
+        self.assertTrue(any(c[0]=='gpgv' for c in self.calls))
     def test_existing_destination_rejected(self):
         (self.base/'signed').mkdir()
         with self.assertRaises(ValueError): self.execute()
         self.assertEqual(self.calls,[])
+
+class PhoneWrapper(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home=pathlib.Path(temp.name)
+        self.downloads=self.home/'Downloads'; self.downloads.mkdir()
+        self.folder=self.downloads/'extracted release'; self.folder.mkdir()
+        for name in ('sign-phone.sh','package-signing.py'):
+            shutil.copyfile(name,self.folder/name)
+        (self.downloads/'openExpress-UT-0.52.7.zip').touch()
+        bin=self.home/'bin';bin.mkdir()
+        launcher=bin/'libertine-launch'
+        launcher.write_text('#!/usr/bin/env python3\nimport os,sys,json\nopen(os.path.join(os.environ["HOME"],"launch.json"),"w").write(json.dumps({"args":sys.argv[1:],"display":os.environ.get("DISPLAY")}))\n')
+        launcher.chmod(0o755)
+        self.env=dict(os.environ,HOME=str(self.home),PATH=str(bin)+':'+os.environ['PATH'])
+        self.fpr='0123456789ABCDEF0123456789ABCDEF01234567'
+    def invoke(self,container='noble-2',fpr=None):
+        return subprocess.run(['bash',str(self.folder/'sign-phone.sh'),container,fpr or self.fpr],
+                              env=self.env,capture_output=True,text=True)
+    def test_native_launches_exact_container_and_fingerprint(self):
+        r=self.invoke()
+        self.assertEqual(r.returncode,0,r.stderr)
+        launch=json.loads((self.home/'launch.json').read_text())
+        self.assertEqual(launch['display'],'')
+        self.assertEqual(launch['args'][:4],['-i','noble-2','/bin/bash','-c'])
+        self.assertEqual(launch['args'][-4:],['bash','extracted release/package-signing.py','0.52.7',self.fpr])
+    def test_no_unsafe_container_or_short_fingerprint(self):
+        self.assertNotEqual(self.invoke(container='noble;false').returncode,0)
+        self.assertNotEqual(self.invoke(fpr='A'*16).returncode,0)
+        self.assertFalse((self.home/'launch.json').exists())
+    def test_does_not_replace_signed_archive(self):
+        (self.downloads/'signed-0.52.7').mkdir()
+        self.assertNotEqual(self.invoke().returncode,0)
+        self.assertFalse((self.home/'launch.json').exists())
 
 @unittest.skipUnless(shutil.which('gpg') and pathlib.Path('/usr/share/keyrings/debian-archive-bookworm-stable.pgp').is_file(),
                      'Local distro public key fixture not available')
@@ -113,6 +192,7 @@ class PublicKeyFixture(unittest.TestCase):
             fpr=signing.primary_fingerprints(keys)[0]
             keyid=signing.prepare_trust(key,fpr,root/'trust')
             self.assertEqual(keyid,fpr[-16:])
+            assert_policy(self,root/'trust'/'policies'/keyid/'openexpress.pol',fpr)
             self.assertEqual((root/'trust'/'keyrings'/keyid/'openexpress.gpg').read_bytes(),key.read_bytes())
             with self.assertRaises(ValueError):
                 signing.prepare_trust(key,'0'*40,root/'bad')
@@ -144,9 +224,7 @@ class Crypto(unittest.TestCase):
         output=self.base/'trust'
         keyid=signing.prepare_trust(self.pub,self.fpr,output)
         self.assertEqual(keyid,self.fpr[-16:])
-        policy=(output/'policies'/keyid/'openexpress.pol').read_text()
-        self.assertIn(self.fpr,policy)
-        self.assertIn('Type="origin"',policy)
+        assert_policy(self,output/'policies'/keyid/'openexpress.pol',self.fpr)
         self.assertTrue((output/'keyrings'/keyid/'openexpress.gpg').stat().st_size)
     def test_wrong_public_key_rejected(self):
         with self.assertRaises(ValueError): signing.prepare_trust(self.pub,'0'*40,self.base/'wrong')
@@ -158,6 +236,32 @@ class Crypto(unittest.TestCase):
         self.assertEqual(subprocess.run(verify,capture_output=True).returncode,0)
         data.write_bytes(b'tampered helper code')
         self.assertNotEqual(subprocess.run(verify,capture_output=True).returncode,0)
+    @unittest.skipUnless(all(shutil.which(x) for x in ('debsigs','debsig-verify','gpgv')),
+                         'Native debsig and gpgv tools unavailable')
+    def test_native_signed_release_and_tamper(self):
+        # Real integration test on hosts with the native verifier and a working
+        # GPG agent; this never enrolls a trust key or modifies the OS.
+        source=self.base/'openExpress-UT-0.52.7.zip'
+        prefix='openExpress-UT-0.52.7/'
+        name='openexpress.private_0.52.7_all.click'
+        data=archive(PARTS)
+        with zipfile.ZipFile(source,'w') as z:
+            z.writestr(prefix+name,data)
+            z.writestr(prefix+'CLICK-SHA256SUMS',signing.package_sha(data,name))
+            z.writestr(prefix+'helper/example.py','test only')
+        output=self.base/'native-signed'
+        with patch.dict(os.environ,{'GNUPGHOME':str(self.home)}):
+            signing.sign_release(source,self.fpr,output)
+        self.assertTrue((output/(source.name+'.asc')).is_file())
+        trust=self.base/'native-trust'
+        signing.prepare_trust(self.pub,self.fpr,trust)
+        signed=signing.members((output/name).read_bytes())
+        signed['data.tar.gz']+=b'tampered payload'
+        altered=self.base/'altered.click'; altered.write_bytes(archive(signed.items()))
+        result=subprocess.run(['debsig-verify','--policies-dir',str(trust/'policies'),
+                               '--keyrings-dir',str(trust/'keyrings'),str(altered)],capture_output=True)
+        self.assertNotEqual(result.returncode,0)
+
     def test_secret_key_not_accepted_as_public(self):
         key=self.base/'secret-test-only'
         try:

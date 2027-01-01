@@ -7,3 +7,6 @@ The new installer rejects unsigned packages by default. For development testing 
 **Tests:** 653 executed automated tests passed (including mocked signing/installation workflows and real public-key normalization with GnuPG), JavaScript checks, Qt syntax and Click archive validation passed. The real private-key/GPG signature tests were skipped because the build environment cannot start gpg-agent; debsigs/debsig-verify are also unavailable here. The owner-signed output and actual Ubuntu Touch trust enrollment and installation remain unverified. Do not treat this unsigned archive as trusted.
 
 [Previous 0.52.5 physical installation test passed](../../HARDWARE-TEST-0.52.5.md); it is safe to keep that installed until signing is set up.
+
+
+**2027-01-01 on-device signing:** The origin signature was generated, but debsig-verify 0.29 rejected the policy (exit 12). See [hardware report](../../HARDWARE-TEST-0.52.6.md) and retry with [0.52.7](../0.52.7/), which corrects the native policy. The 0.52.6 archived binaries/checksums are unchanged.
